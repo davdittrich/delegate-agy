@@ -1,100 +1,95 @@
 ---
 name: agy-delegate
-description: Use when doing web searches, looking up current or latest info, researching online, or delegating analysis/review tasks to agy (Google Antigravity CLI). Prefer the WebSearch tool for general web search; use agy for grounded source-cited, current, or second-opinion queries. Triggers on: agy, antigravity, search for, look up, find online, current info, latest, news, research, second opinion from Gemini.
+description: Use when doing grounded/source-cited web search, large-context analysis, or cross-model review via agy (Google Antigravity CLI). Prefer the WebSearch tool for general web search. Invoke agy-bridge inline via Bash rather than spawning a subagent. Triggers on: agy, antigravity, search for, look up, find online, current info, latest, news, research, second opinion from Gemini.
 ---
 
 # AGY Delegate
 
-agy (Google Antigravity CLI) provides grounded web search with source citations plus access to Gemini — all from one subprocess call. For general web search prefer the `WebSearch` tool; reach for agy when you need real source URLs / a second model / info past Claude's cutoff.
+`agy` (Google Antigravity CLI) provides grounded web search with citations plus Gemini 4 models (`Hydrogen`, `Neon`, `Carbon`) from one subprocess call. For general web search, prefer the native `WebSearch` tool. Reach for `agy-bridge` when you need real source URLs, multi-file extended-context reads, or an independent model critique.
 
-⚠️ Security: Do not pipe content containing credentials, API keys, or PII.
+Never pipe content that contains credentials, API keys, or PII.
 
-## When to Use
+## Execution Rules (Speed and Token Efficiency)
 
-**Web search — use agy for grounded/cited results (general search: prefer `WebSearch`):**
-- "What is the current...", "latest version of...", "search for..."
-- Factual claims that need source citations
-- Pricing, changelogs, release notes, documentation
+1. **Invoke inline via `Bash`, not via subagent.** Run `agy-bridge` directly with your `Bash` tool. Spawning `agy-delegate-code` or `agy-delegate-search` adds ~18k-50k Claude tokens of subagent overhead for a single shell command; reserve subagents only for isolated background work or explicit subagent requests.
+2. **Use `Bash`, not foreground `ctx_shell`, for long runs.** `agy` calls often exceed 100s; foreground `ctx_shell` auto-detaches around ~110s without waking. Use `Bash` (and launch independent queries in parallel `Bash` calls).
+3. **Pass `--add-dir PATH` before reading files into Claude.** Let `agy` read files directly inside its `--sandbox` instead of loading large files into Claude context to pipe over stdin.
 
-**On request:**
-- Adversarial review of code or plans from an independent model (`--type review`)
-- Large-file analysis via Gemini's extended context (`--type analysis`)
-- "Use agy to...", "Ask Gemini..."
+## When to Use vs Skip
+
+- **Use `WebSearch` (skip `agy`)**: Simple factual lookups or general web queries without strict cross-model or URL-citation requirements.
+- **Use native Claude tools (skip `agy`)**: Small focused reads/edits (<100 lines) or iterative edits that depend on local test runs.
+- **Use `agy-bridge` via `Bash`**: Grounded cited web search (`--type search`), whole-module or multi-file analysis (`--type code` / `--type analysis`), adversarial second-opinion critiques (`--type review`), or structured extraction (`--json-schema`).
 
 ## Usage
 
-Bridge: `agy-bridge` (symlink in `~/.local/bin/` — run `/agy-setup` once after plugin install). Wraps `agy` with shell-safe prompt delivery (embedded in a 0600 per-run GEMINI.md — off argv/ps), type routing, and consistent exit-code handling. Set `AGY_SKIP_PERMISSIONS=1` to pass `--dangerously-skip-permissions` when required.
+Bridge command: `agy-bridge` (symlink in `~/.local/bin/`; run `/agy-setup` once after plugin install). It writes your assembled prompt into a per-run `0600` `GEMINI.md` (`TASK:` block), keeps prompts off `argv`/`ps`, pins per-type tool policies, and normalizes exit codes. Set `AGY_SKIP_PERMISSIONS=1` only when `--dangerously-skip-permissions` is explicitly required.
 
-### Web search
-
-```bash
-echo "Claude API pricing June 2026" | agy-bridge --type search
-```
-
-### Code / task delegation
-
-agy is sandbox-confined — it runs in an ephemeral workdir and by default cannot read the repo. Pass `--add-dir PATH` (repeatable) to grant access to specific directories; `--sandbox` stays on unconditionally as the API-level floor bounding every read/write to the granted dirs. Read-only, no-shell-exec is enforced only by the per-type `GEMINI.md` policy — prompt-advisory, model-honored, not API-enforced — and under `--type implement` a granted dir is a permitted write target. `PATH` is validated at parse time (must exist as a directory) and resolved to an absolute path before agy runs — an invalid path exits 2 immediately, before any call is made. Grant the narrowest directory that covers what agy needs — `--add-dir` exposes everything under that path, not just the file(s) you care about. `/` and `$HOME` (exact match, resolved) are refused with exit 2 unless `AGY_ALLOW_BROAD_GRANT=1` is set; this is a speed bump on the two broadest accidental grants, not a containment boundary — a subdirectory like `$HOME/sub` is still granted normally.
+### Grounded Web Search
 
 ```bash
-echo "$QUESTION" | agy-bridge --type code --add-dir ./src
+agy-bridge --type search -- "latest Anthropic pricing and rate limits"
 ```
 
-If you can't or don't want to grant a directory, inline the needed file content into the piped prompt instead:
+### Code / Analysis with Pointer-First `--add-dir`
+
+`--sandbox` confines `agy` to an ephemeral workdir plus paths granted via repeatable `--add-dir PATH` flags. Pass the narrowest directory that covers the target files (`/` and `$HOME` exit 2 unless `AGY_ALLOW_BROAD_GRANT=1`). Add `--digest` for key findings plus `file:line` references without file echoes.
 
 ```bash
-echo "$QUESTION" | agy-bridge --type code
+agy-bridge --type code --add-dir ./src --digest -- \
+  "Trace auth token refresh races in src/auth and return file:line findings only."
 ```
 
-### Adversarial review
+When scoping to a git diff or avoiding directory exposure, pipe directly in `Bash`:
 
 ```bash
-echo "$TASK" | agy-bridge --type review
+{ git diff main...HEAD; echo; echo "Review the diff above critically. Focus only on correctness bugs."; } \
+  | agy-bridge --type review --digest
 ```
 
-### Inline prompt (no stdin)
+### Controlling Reasoning (`--effort`) and Structured Output (`--json-schema`)
+
+- **`--effort low|medium|high|xhigh|max`**: Tunes reasoning budget (default `high`). For Gemini 4 auto-routing, maps directly to the matching tier (`low`/`medium`/`high`/`xhigh`). Forwards `--effort` to `agy` only on unsuffixed non-Orchestrator IDs; rejects mismatched suffixed `--model` or `orchestrator` models with exit 2.
+- **`--json-schema JSON|PATH`**: Forces `--output-format json` on `agy` and unwraps `structured_output` directly (or merges `structured_output` cleanly when combined with `--json`).
 
 ```bash
-agy-bridge --type search -- "latest dplyr release"
+agy-bridge --type review --effort medium --add-dir ./scripts \
+  --json-schema '{"type":"object","properties":{"issues":{"type":"array"}}}' \
+  -- "Audit scripts/agy_bridge.sh for argument validation bugs."
 ```
 
-### JSON output envelope
+### Bridge JSON Envelope
 
 ```bash
-echo "query" | agy-bridge --type search --json
-# → {"success":true,"model_used":"...","type":"search","duration_seconds":9,"response":"..."}
+agy-bridge --type search --json -- "latest dplyr release"
+# -> {"success":true,"model_used":"...","type":"search","duration_seconds":9,"response":"..."}
 ```
 
-## Model Routing
+## Model Routing (Gemini 4 + Fallbacks)
 
-| `--type` | Auto-selected model | Why |
-|----------|--------------------|----|
-| `search` | gemini-*-flash-high (latest) | Fast, web-grounded |
-| `code` | gemini-*-pro-high (latest) | Extended context |
-| `analysis` | gemini-*-pro-high (latest) | Large file analysis |
-| `review` | gemini-*-pro-high (latest) | Second-pass critique, adversarial prompt framing |
-| `implement` | gemini-*-pro-high (latest) | File read+write, no shell exec — use when agy must write output files |
+| `--type` | Primary class | Account-tier fallback | Timeout |
+|----------|---------------|-----------------------|---------|
+| `search` | `hydrogen-high` | `flash-high` | `300s` |
+| `code` | `neon-high` | `carbon-high` -> `pro-high` -> `hydrogen-high` | `600s` |
+| `analysis` | `neon-high` | `carbon-high` -> `pro-high` -> `hydrogen-high` | `600s` |
+| `review` | `carbon-high` | `neon-high` -> `pro-high` -> `hydrogen-high` | `600s` |
+| `implement` | `neon-high` | `carbon-high` -> `pro-high` -> `hydrogen-high` | `600s` |
 
-Omitting `--type` defaults to `code`. Override with `--model MODEL_ID` — run `agy models` for current CLI ids.
+Default `--type` is `code`. `--model` accepts exact live IDs (`gemini-4-neon-high`), display names (`"Gemini 4 Carbon (High)"`), or `config/model-map.json` aliases (`hydrogen`, `neon`, `carbon`, `argon`, `orchestrator`, `flash`, `pro`). Run `agy models` to inspect live IDs on your account.
 
-Run `agy models` for current model names — values above match bridge defaults and may lag agy updates.
-
-## Common Mistakes
+## Error Handling and Common Mistakes
 
 | Symptom | Fix |
 |---------|-----|
-| Response lacks source URLs | Re-run with `--type search` (prefix prompts agy to call `search_web`) |
-| Exit 124 | Timeout — simplify query or pass `--timeout 600` |
-| Model name rejected | Exact string required — run `agy models` for current names |
-| `agy: command not found` | Binary at `~/.local/bin/agy` — check PATH |
-| `agy-bridge: command not found` | Symlink not created — run `/agy-setup` once. Do NOT silently fall back. Stop, state the bridge is unavailable and that proceeding natively (WebSearch for search, native tools for code/review) burns the calling agent's own quota, and ask for explicit confirmation before proceeding; decline → report blocked; confirm → proceed natively exactly as today. |
-| Calling `agy` directly | Use bridge — direct calls miss type routing and exit-code normalization |
-| Empty response / hidden failure (exit 3) | Quota or auth — check error_class (quota=429/RESOURCE_EXHAUSTED → retry later; auth=UNAUTHENTICATED → re-auth agy; else empty_output → inspect stderr) |
-| Reaching for agy on a simple web search | Prefer the WebSearch tool (cc-websearch when installed); use agy --type search only for grounded/cited results or a second model |
+| Response lacks source URLs | Re-run with `--type search` (`search_web` prefix enforced) |
+| Exit 124 | Timeout; raise `--timeout 900`, lower `--effort`, or narrow `--add-dir` |
+| `--model` rejected | Run `agy models`; use a live ID, display name, or supported alias |
+| `--effort` exits 2 | Do not combine `--effort` with `orchestrator` or a different model tier suffix |
+| `agy-bridge: command not found` (exit 127) | Run `/agy-setup`. Stop, explain fallback uses native Claude quota, and ask before proceeding |
+| Empty response (exit 3) | Hidden failure: check `error_class` (`quota` = 429/RESOURCE_EXHAUSTED, `auth` = re-auth, `empty_output` = check stderr) |
+| Slow subagent runs or detached shell | Run `agy-bridge` directly in `Bash` (avoid foreground `ctx_shell` >100s and skip wrapper subagents) |
 
-## Writing effective agy prompts
+## References
 
-Print mode is one-shot — agy can't ask a clarifying question, so the prompt is the whole brief. For how to write one (data-first, negative-constraints-last, the 5-part brief), see the [`gemini-3-prompting`](../gemini-3-prompting/SKILL.md) skill.
-
-## Reference
-
-Provider details, auth, timeout guidance: `config/provider.md`
+- Prompt engineering for Gemini 4 on this bridge: [`references/prompting.md`](references/prompting.md) (and [`gemini-3-prompting`](../gemini-3-prompting/SKILL.md))
+- Provider details, enforcement model, and troubleshooting: [`config/provider.md`](../../config/provider.md)

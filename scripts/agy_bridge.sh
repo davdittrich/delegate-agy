@@ -363,8 +363,12 @@ run_bounded() {
 # --- END run_bounded ---
 
 # ── Defaults ─────────────────────────────────────────────────────────────────
+_ORIG_PWD="$PWD"
 TYPE="code"
 MODEL=""
+EFFORT=""
+JSON_SCHEMA=""
+_JSON_SCHEMA_SET=0
 TIMEOUT=""
 STDIN_TIMEOUT=30
 LOG_FILE=""
@@ -384,6 +388,16 @@ while [[ $# -gt 0 ]]; do
         --model)
             [[ $# -lt 2 ]] && { echo "ERROR: --model requires a value" >&2; exit 2; }
             MODEL="$2"; shift 2 ;;
+        --effort)
+            [[ $# -lt 2 ]] && { echo "ERROR: --effort requires a value" >&2; exit 2; }
+            case "$2" in
+                low|medium|high|xhigh|max) EFFORT="$2" ;;
+                *) echo "ERROR: unknown --effort '$2'; expected low|medium|high|xhigh|max" >&2; exit 2 ;;
+            esac
+            shift 2 ;;
+        --json-schema)
+            [[ $# -lt 2 ]] && { echo "ERROR: --json-schema requires a value" >&2; exit 2; }
+            JSON_SCHEMA="$2"; _JSON_SCHEMA_SET=1; shift 2 ;;
         --timeout)
             [[ $# -lt 2 ]] && { echo "ERROR: --timeout requires a value" >&2; exit 2; }
             [[ "$2" =~ ^[1-9][0-9]*$ ]] || { echo "ERROR: --timeout must be a positive integer" >&2; exit 2; }
@@ -418,12 +432,12 @@ while [[ $# -gt 0 ]]; do
             [[ "$2" =~ ^[1-9][0-9]*$ ]] || { echo "ERROR: --digest-warn-chars must be a positive integer" >&2; exit 2; }
             DIGEST_WARN_CHARS="$2"; shift 2 ;;
         --types)
-            printf '%-12s %-30s %s\n' 'type' 'model' 'timeout'
-            printf '%-12s %-30s %s\n' 'search' 'gemini-*-flash-high (latest)' '300s'
-            printf '%-12s %-30s %s\n' 'code' 'gemini-*-pro-high (latest)' '600s'
-            printf '%-12s %-30s %s\n' 'analysis' 'gemini-*-pro-high (latest)' '600s'
-            printf '%-12s %-30s %s\n' 'review' 'gemini-*-pro-high (latest)' '600s'
-            printf '%-12s %-30s %s\n' 'implement' 'gemini-*-pro-high (latest)' '600s'
+            printf '%-12s %-34s %s\n' 'type' 'model' 'timeout'
+            printf '%-12s %-34s %s\n' 'search' 'hydrogen-high / flash-high' '300s'
+            printf '%-12s %-34s %s\n' 'code' 'neon-high (carbon/hydrogen)' '600s'
+            printf '%-12s %-34s %s\n' 'analysis' 'neon-high (carbon/hydrogen)' '600s'
+            printf '%-12s %-34s %s\n' 'implement' 'neon-high (carbon/hydrogen)' '600s'
+            printf '%-12s %-34s %s\n' 'review' 'carbon-high (neon/hydrogen)' '600s'
             exit 0 ;;
         --help)
             cat <<'HELP'
@@ -435,7 +449,12 @@ Usage:
 
 Options:
   --type search|code|review|analysis|implement
-  --model "model name"       (see: agy models)
+  --model "model name|alias" (live id, display name, or alias; see: agy models)
+  --effort low|medium|high|xhigh|max
+                             reasoning tier (mapped to model tier when omitted
+                             for Gemini, or forwarded for unsuffixed non-Orchestrator)
+  --json-schema JSON|PATH    enforce structured JSON Schema output (forces
+                             --output-format json on agy and unwraps structured_output)
   --timeout N                seconds (default: 300 search, 600 other)
   --stdin-timeout N          seconds for stdin read (default: 30)
   --log-file PATH            write verbose metadata to file instead of stderr
@@ -464,12 +483,53 @@ HELP
     esac
 done
 
-# ── Validate type ─────────────────────────────────────────────────────────────
+# ── Validate type & json-schema ───────────────────────────────────────────────
 TYPE_SAFE=$(printf '%s' "$TYPE" | tr -dc '[:alnum:]-_')
 case "$TYPE_SAFE" in
     search|code|review|analysis|implement) TYPE="$TYPE_SAFE" ;;
     *) echo "ERROR: unknown --type '${TYPE_SAFE}'; expected search|code|review|analysis|implement" >&2; exit 2 ;;
 esac
+if [[ "$_JSON_SCHEMA_SET" -eq 1 ]]; then
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "ERROR: --json-schema requires python3 for validation" >&2; exit 2
+    fi
+    JSON_SCHEMA=$(python3 - "$JSON_SCHEMA" "$_ORIG_PWD" <<'PY'
+import json, os, sys
+raw, orig_pwd = sys.argv[1].strip(), sys.argv[2]
+if not raw:
+    sys.stderr.write("ERROR: --json-schema cannot be empty\n")
+    sys.exit(2)
+if raw in ("string", "number", "integer", "boolean"):
+    print(raw)
+    sys.exit(0)
+if raw.startswith("{"):
+    try:
+        obj = json.loads(raw)
+    except Exception as exc:
+        sys.stderr.write(f"ERROR: invalid --json-schema JSON: {exc}\n")
+        sys.exit(2)
+    if not isinstance(obj, dict):
+        sys.stderr.write("ERROR: --json-schema JSON must be an object\n")
+        sys.exit(2)
+    print(json.dumps(obj, separators=(",", ":")))
+    sys.exit(0)
+p = raw if os.path.isabs(raw) else os.path.join(orig_pwd, raw)
+if not os.path.isfile(p):
+    sys.stderr.write(f"ERROR: invalid --json-schema '{raw}' (expected JSON object, primitive type, or readable .json file)\n")
+    sys.exit(2)
+try:
+    with open(p, encoding="utf-8") as fh:
+        obj = json.load(fh)
+except Exception as exc:
+    sys.stderr.write(f"ERROR: failed to parse --json-schema file '{p}': {exc}\n")
+    sys.exit(2)
+if not isinstance(obj, dict):
+    sys.stderr.write(f"ERROR: --json-schema file '{p}' must contain a JSON object\n")
+    sys.exit(2)
+print(json.dumps(obj, separators=(",", ":")))
+PY
+    ) || exit 2
+fi
 
 # ── Fetch/cache live model list ───────────────────────────────────────────────
 # ${HOME:-} — this runs under `set -u` and the bridge is reached with HOME unset
@@ -492,6 +552,9 @@ if [[ ! -s "$CACHE_FILE" ]] || [[ -n "$(find "$CACHE_FILE" -mmin +60 2>/dev/null
         # definition of "is this list degraded".
         _agy_ids="$(printf '%s\n' "$_agy_models" | cut -f1)"
         if grep -q '^gemini-' <<< "$_agy_ids"; then
+            # Suppress healthy progress/spinner stderr (e.g. `agy models` tty spinner),
+            # while keeping stderr intact on degraded or failed fetches.
+            [[ -n "$_agy_err" ]] && : > "$_agy_err"
             # stderr suppressed across the whole write: an unwritable cache dir
             # (HOME unset, read-only FS) otherwise makes bash print the failed
             # redirect on every single invocation. Caching is best-effort — the
@@ -554,6 +617,8 @@ if [[ -z "$VALID_MODELS" ]]; then
     fi
     exit 2
 fi
+# Preserve raw "id<TAB>display name" rows so explicit --model display names can be mapped before cut -f1.
+_RAW_MODELS="$VALID_MODELS"
 # agy models emits "id<TAB>display name". Keep only the id so the anchored
 # matches below (both '$'-anchored) still hold. Applied after the cache read too,
 # so caches written by an older bridge normalize on load. Tab-free lines pass through.
@@ -568,17 +633,110 @@ if ! grep -q '^gemini-' <<< "$VALID_MODELS"; then
     exit 2
 fi
 
-# ── Model auto-selection / validation ─────────────────────────────────────────
-if [[ -z "$MODEL" ]]; then
-    case "$TYPE" in
-        search) MODEL=$(printf '%s\n' "$VALID_MODELS" | grep -E '^gemini-[0-9.]+-flash-high$' | sort -V | tail -1) || true ;;
-        *)      MODEL=$(printf '%s\n' "$VALID_MODELS" | grep -E '^gemini-[0-9.]+-pro-high$' | sort -V | tail -1) || true ;;
+_resolve_gemini_class() {
+    local class="$1" models="$2" pat resolved=""
+    local -a pats=()
+    case "$class" in
+        search|search-high|flash-high)
+            pats=('^gemini-[0-9.]+-hydrogen-high$' '^gemini-[0-9.]+-flash-high$') ;;
+        search-medium|flash-medium)
+            pats=('^gemini-[0-9.]+-hydrogen-medium$' '^gemini-[0-9.]+-flash-medium$') ;;
+        search-low|flash-low)
+            pats=('^gemini-[0-9.]+-hydrogen-low$' '^gemini-[0-9.]+-flash-low$') ;;
+        search-xhigh|flash-xhigh|hydrogen-xhigh)
+            pats=('^gemini-[0-9.]+-hydrogen-xhigh$') ;;
+        search-max|flash-max|hydrogen-max)
+            pats=('^gemini-[0-9.]+-hydrogen-max$' '^gemini-[0-9.]+-flash-max$' '^gemini-[0-9.]+-hydrogen-xhigh$') ;;
+        neon-max)
+            pats=('^gemini-[0-9.]+-neon-max$' '^gemini-[0-9.]+-neon-xhigh$') ;;
+        pro|pro-high)
+            pats=('^gemini-[0-9.]+-neon-high$' '^gemini-[0-9.]+-carbon-high$' '^gemini-[0-9.]+-pro-high$' '^gemini-[0-9.]+-hydrogen-high$') ;;
+        pro-medium)
+            pats=('^gemini-[0-9.]+-neon-medium$' '^gemini-[0-9.]+-carbon-medium$' '^gemini-[0-9.]+-pro-medium$' '^gemini-[0-9.]+-hydrogen-medium$') ;;
+        pro-low)
+            pats=('^gemini-[0-9.]+-neon-low$' '^gemini-[0-9.]+-carbon-low$' '^gemini-[0-9.]+-pro-low$' '^gemini-[0-9.]+-hydrogen-low$') ;;
+        pro-xhigh)
+            pats=('^gemini-[0-9.]+-neon-xhigh$' '^gemini-[0-9.]+-hydrogen-xhigh$') ;;
+        pro-max)
+            pats=('^gemini-[0-9.]+-neon-max$' '^gemini-[0-9.]+-neon-xhigh$' '^gemini-[0-9.]+-hydrogen-xhigh$') ;;
+        review|review-high)
+            pats=('^gemini-[0-9.]+-carbon-high$' '^gemini-[0-9.]+-neon-high$' '^gemini-[0-9.]+-pro-high$' '^gemini-[0-9.]+-hydrogen-high$') ;;
+        review-medium)
+            pats=('^gemini-[0-9.]+-carbon-medium$' '^gemini-[0-9.]+-neon-medium$' '^gemini-[0-9.]+-pro-medium$' '^gemini-[0-9.]+-hydrogen-medium$') ;;
+        review-low)
+            pats=('^gemini-[0-9.]+-carbon-low$' '^gemini-[0-9.]+-neon-low$' '^gemini-[0-9.]+-pro-low$' '^gemini-[0-9.]+-hydrogen-low$') ;;
+        review-xhigh)
+            pats=('^gemini-[0-9.]+-neon-xhigh$' '^gemini-[0-9.]+-hydrogen-xhigh$') ;;
+        review-max)
+            pats=('^gemini-[0-9.]+-neon-max$' '^gemini-[0-9.]+-neon-xhigh$' '^gemini-[0-9.]+-hydrogen-xhigh$') ;;
+        orchestrator-neon)
+            pats=('^gemini-pro-orchestrator-neon$' '^gemini-pro-orchestrator$') ;;
+        orchestrator-carbon)
+            pats=('^gemini-pro-orchestrator$') ;;
+        *)
+            pats=("^gemini-[0-9.]+-${class}\$") ;;
     esac
-    [[ -n "$MODEL" ]] || { echo "ERROR: no gemini model for --type '$TYPE' in agy models" >&2; exit 2; }
+    for pat in "${pats[@]}"; do
+        resolved=$(printf '%s\n' "$models" | grep -E "$pat" | sort -V | tail -1) || resolved=""
+        [[ -n "$resolved" ]] && { printf '%s\n' "$resolved"; return 0; }
+    done
+    return 1
+}
+
+# ── Model auto-selection / validation ─────────────────────────────────────────
+_allow_max_xhigh=0
+if [[ -z "$MODEL" ]]; then
+    _eff="${EFFORT:-high}"
+    _allow_max_xhigh=1
+    case "$TYPE" in
+        search) _class="search-${_eff}" ;;
+        review) _class="review-${_eff}" ;;
+        *)      _class="pro-${_eff}" ;;
+    esac
+    MODEL=$(_resolve_gemini_class "$_class" "$VALID_MODELS") || MODEL=""
+    [[ -n "$MODEL" ]] || { echo "ERROR: no gemini model for --type '$TYPE'${EFFORT:+ (--effort '$EFFORT')} in agy models" >&2; exit 2; }
 else
+    # Normalize exact display name or model-map alias to live ID before the single grep -qxF check.
+    _mapped_class=""
+    _exact_live=$(_TARGET_MODEL="$MODEL" awk -F '\t' '$1 == ENVIRON["_TARGET_MODEL"] {print $1; exit}' <<< "$_RAW_MODELS" 2>/dev/null) || _exact_live=""
+    if [[ -z "$_exact_live" ]]; then
+        _disp_match=$(_TARGET_MODEL="$MODEL" awk -F '\t' 'NF >= 2 && tolower($2) == tolower(ENVIRON["_TARGET_MODEL"]) && $1 != "" {print $1; exit}' <<< "$_RAW_MODELS" 2>/dev/null) || _disp_match=""
+        if [[ -n "$_disp_match" ]]; then
+            MODEL="$_disp_match"
+        else
+            _map_file="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/../config/model-map.json"
+            if [[ -r "$_map_file" ]] && command -v python3 >/dev/null 2>&1; then
+                _mapped_class=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2],''))" "$_map_file" "$MODEL" 2>/dev/null) || _mapped_class=""
+                if [[ -n "$_mapped_class" ]]; then
+                    if [[ -n "$EFFORT" ]] && [[ "$MODEL" != *orchestrator* ]] && [[ ! "$MODEL" =~ -(low|medium|high|xhigh|max)$ ]] && [[ "$_mapped_class" != orchestrator-* ]]; then
+                        _mapped_class="${_mapped_class%-*}-${EFFORT}"
+                        _allow_max_xhigh=1
+                    fi
+                    _resolved_map=$(_resolve_gemini_class "$_mapped_class" "$VALID_MODELS") || _resolved_map=""
+                    if [[ -n "$_resolved_map" ]]; then
+                        MODEL="$_resolved_map"
+                    else
+                        echo "ERROR: no live gemini model matching --model '${MODEL}' (class '${_mapped_class}') in agy models" >&2; exit 2
+                    fi
+                fi
+            fi
+        fi
+    fi
     if ! grep -qxF "$MODEL" <<< "$VALID_MODELS"; then
         echo "ERROR: unknown --model '${MODEL}'; run 'agy models' for valid names" >&2; exit 2
     fi
+fi
+
+if [[ -n "$EFFORT" ]]; then
+    case "$MODEL" in
+        *orchestrator*)
+            echo "ERROR: --effort is not supported with Orchestrator model '$MODEL'" >&2; exit 2 ;;
+        *-low|*-medium|*-high|*-xhigh|*-max)
+            _model_suffix="${MODEL##*-}"
+            if [[ "$_model_suffix" != "$EFFORT" ]] && ! [[ "$_allow_max_xhigh" -eq 1 && "$EFFORT" == "max" && "$_model_suffix" == "xhigh" ]]; then
+                echo "ERROR: --effort '$EFFORT' conflicts with suffixed --model '$MODEL' (tier '$_model_suffix')" >&2; exit 2
+            fi ;;
+    esac
 fi
 
 # ── Default timeout ───────────────────────────────────────────────────────────
@@ -679,9 +837,11 @@ if command -v python3 >/dev/null 2>&1; then
     else
         _MCP_LEANCTX=$(python3 - \
             "${HOME:-/nonexistent}/.config/agy-delegate/config.json" \
-            "${HOME:-/nonexistent}/.gemini/antigravity-cli/mcp_config.json" <<'PY'
+            "${HOME:-/nonexistent}/.gemini/config/mcp_config.json" \
+            "${HOME:-/nonexistent}/.gemini/antigravity-cli/mcp_config.json" \
+            "${HOME:-/nonexistent}/.gemini/antigravity/mcp_config.json" <<'PY'
 import sys, json, os
-hint, live = sys.argv[1], sys.argv[2]
+hint, paths = sys.argv[1], sys.argv[2:]
 lc = False
 def rd(p):
     try: return json.load(open(p))
@@ -690,10 +850,14 @@ d = rd(hint) if os.path.exists(hint) else None
 if isinstance(d, dict):
     lc = d.get('lean_ctx') is True
 else:
-    d = rd(live) if os.path.exists(live) else None
-    if isinstance(d, dict):
-        s = d.get('mcpServers', {}) or {}
-        lc = 'lean-ctx' in s
+    for live in paths:
+        d = rd(live) if os.path.exists(live) else None
+        if isinstance(d, dict):
+            s = d.get('mcpServers')
+            if isinstance(s, dict) and 'lean-ctx' in s:
+                entry = s['lean-ctx']
+                lc = isinstance(entry, dict) and entry.get('disabled') is not True
+                break
 print(f"{int(lc)}")
 PY
 )
@@ -720,6 +884,12 @@ START=$SECONDS
 EXIT_CODE=0
 set +e
 AGY_FLAGS=(--print "$AGY_POINTER" --sandbox --model "$MODEL")
+if [[ -n "$EFFORT" && ! "$MODEL" =~ -(low|medium|high|xhigh|max)$ ]]; then
+    AGY_FLAGS+=(--effort "$EFFORT")
+fi
+if [[ -n "$JSON_SCHEMA" ]]; then
+    AGY_FLAGS+=(--output-format json --json-schema "$JSON_SCHEMA")
+fi
 for _d in ${ADD_DIRS[@]+"${ADD_DIRS[@]}"}; do
     AGY_FLAGS+=(--add-dir "$_d")
 done
@@ -820,11 +990,55 @@ if [[ "$DIGEST" -eq 1 ]]; then
 fi
 
 # ── Output ────────────────────────────────────────────────────────────────────
-if [[ "$JSON_OUTPUT" -eq 1 ]]; then
+if [[ "$JSON_OUTPUT" -eq 1 && -n "$JSON_SCHEMA" ]]; then
+    python3 - "$MODEL" "$TYPE" "$DURATION" "$STDOUT_FILE" <<'PY'
+import json, sys
+model, typ, dur, path = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+raw = open(path, encoding="utf-8").read()
+out = {"success": True, "model_used": model, "type": typ, "duration_seconds": dur}
+try:
+    env = json.loads(raw)
+except Exception:
+    env = None
+if isinstance(env, dict):
+    if "response" in env:
+        out["response"] = env["response"]
+    elif "structured_output" in env:
+        val = env["structured_output"]
+        out["response"] = val if isinstance(val, str) else json.dumps(val, separators=(",", ":"))
+    else:
+        out["response"] = raw
+    if "structured_output" in env:
+        out["structured_output"] = env["structured_output"]
+else:
+    out["response"] = raw
+print(json.dumps(out))
+PY
+elif [[ "$JSON_OUTPUT" -eq 1 ]]; then
     python3 -c "
 import json, sys
 print(json.dumps({'success':True,'model_used':sys.argv[1],'type':sys.argv[2],'duration_seconds':int(sys.argv[3]),'response':open(sys.argv[4]).read()}))
 " "$MODEL" "$TYPE" "$DURATION" "$STDOUT_FILE"
+elif [[ -n "$JSON_SCHEMA" ]]; then
+    python3 - "$STDOUT_FILE" <<'PY'
+import json, sys
+raw = open(sys.argv[1], encoding="utf-8").read()
+try:
+    env = json.loads(raw)
+except Exception:
+    env = None
+if isinstance(env, dict):
+    if env.get("structured_output") is not None:
+        val = env["structured_output"]
+        print(val if isinstance(val, str) else json.dumps(val, separators=(",", ":")))
+    elif env.get("response") is not None:
+        val = env["response"]
+        print(val if isinstance(val, str) else json.dumps(val, separators=(",", ":")))
+    else:
+        sys.stdout.write(raw)
+else:
+    sys.stdout.write(raw)
+PY
 else
     cat "$STDOUT_FILE"
 fi

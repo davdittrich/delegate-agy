@@ -12,29 +12,29 @@ A Claude Code plugin that routes tasks to [agy](https://github.com/google/agy) (
 
 The plugin has two parts.
 
-**`agy-bridge`** is a shell script that wraps `agy` with type routing, per-type tool restrictions, prompt sanitization, and consistent exit codes. Each `--type` gets its own `GEMINI.md` written to a temporary working directory; agy reads it via `--add-dir`; the GEMINI.md tool restrictions are prompt-advisory, while `--sandbox` is the API-level filesystem floor that confines agy to the granted directories. A `search` call can only use web tools. A `review` call can only read files. An `implement` call can read and write files but can't run shell commands. The prompt itself is embedded in the per-run 0600 `GEMINI.md` (the same file that carries the tool restrictions, auto-loaded via `--add-dir`); only a short static pointer is passed as the `--print` value, so the prompt still doesn't appear in `ps` or `/proc/cmdline`.
+**`agy-bridge`** is a shell script that wraps `agy` with type routing, reasoning `--effort` selection, `--json-schema` structured output, per-type tool restrictions, prompt sanitization, and consistent exit codes. Each `--type` gets its own `GEMINI.md` written to a temporary working directory; agy reads it via `--add-dir`; the GEMINI.md tool restrictions are prompt-advisory (guarding `edit_file`/`create_file`, `start_subagent`/`swarm`/`run_workflow`, and non-read MCP tools on `agy 1.5.x`), while `--sandbox` is the API-level filesystem floor that confines agy to the granted directories. A `search` call can only use web tools. A `review` or `code` call can only read files. An `implement` call can read and write files but can't run shell commands. The prompt itself is embedded in the per-run 0600 `GEMINI.md` (the same file that carries the tool restrictions, auto-loaded via `--add-dir`); only a short static pointer is passed as the `--print` value, so the prompt still doesn't appear in `ps` or `/proc/cmdline`.
 
-**`agy-delegate`** is a Claude Code skill that tells Claude when to reach for the bridge. It triggers on phrases like "search for", "latest", "ask Gemini", "second opinion". Claude picks the right `--type`, constructs the prompt, and pipes it through.
+**`agy-delegate`** is a Claude Code skill that tells Claude when to reach for the bridge and how to invoke `agy-bridge` inline via `Bash` with pointer-first `--add-dir` grants and `--digest` (skipping ~18k–50k subagent overhead and avoiding foreground `ctx_shell` auto-detach past ~110s). Thin Haiku `tools: [Bash]` subagents (`agy-delegate-code`, `agy-delegate-search`) remain available only when subagent isolation is explicitly needed.
 
-**A `SubagentStart` delegation hook** (opt-in, default off) injects a one-line advisory into allowlisted Task subagents so they know they can hand bulk, fan-out, or web-search work to `agy-bridge`. It is advisory-only and never changes routing; see [Configuration](#configuration) for the toggle, allowlist, and preconditions.
+**A `SubagentStart` delegation hook** (opt-in, default off) injects a one-line advisory into allowlisted Task subagents pointing them to `agy-bridge` via `Bash` with `--add-dir` and `--digest` (and warning off foreground `ctx_shell` >100s). It is advisory-only and never changes routing; see [Configuration](#configuration) for the toggle, allowlist, and preconditions.
 
 ```bash
 # How Claude calls it internally (you can run these directly too)
-echo "dplyr 1.1.0 release notes" | agy-bridge --type search
-echo "Review /path/to/api.py for correctness" | agy-bridge --type review
+agy-bridge --type search -- "dplyr release notes"
+agy-bridge --type review --digest --add-dir ./src -- "Review src/api.py for correctness"
 ```
 
 ## Type routing
 
-| `--type` | Model | What it can do |
-|----------|-------|----------------|
-| `search` | gemini-*-flash-high (latest) | Web search only; prepends `search_web` instruction automatically |
-| `code` | gemini-*-pro-high (latest) | Read files; returns generated code as text, no writes |
-| `analysis` | gemini-*-pro-high (latest) | Read files; handles large codebases |
-| `review` | gemini-*-pro-high (latest) | Read files; adversarial framing |
-| `implement` | gemini-*-pro-high (latest) | Read and write files; no shell execution |
+| `--type` | Model class (fallback ladder) | What it can do |
+|----------|-------------------------------|----------------|
+| `search` | `hydrogen-high` (`flash-high`) | Web search only; prepends `search_web` instruction automatically |
+| `code` | `neon-high` (`carbon-high` -> `pro-high` -> `hydrogen-high`) | Read files; returns generated code as text, no writes |
+| `analysis` | `neon-high` (`carbon-high` -> `pro-high` -> `hydrogen-high`) | Read files; handles large codebases |
+| `review` | `carbon-high` (`neon-high` -> `pro-high` -> `hydrogen-high`) | Read files; adversarial framing |
+| `implement` | `neon-high` (`carbon-high` -> `pro-high` -> `hydrogen-high`) | Read and write files (`edit_file`, `create_file`, `write_file`); no shell execution |
 
-The Model column is a rule, not a pin: the bridge resolves each `--type` to the **latest** matching Gemini id from your live `agy models` list at runtime, so it tracks agy version bumps with no plugin update. Omit `--type` to default to `code`. Override the model with `--model MODEL_ID` — verified against `agy` 1.1.13 (captured 2026-08-20): `--model` accepts both a bare id (e.g. `gemini-3.1-pro-high`) and a display name (e.g. `Gemini 3.7 Flash (High)`); run `agy models` for the current list of both forms.
+The Model column is a rule, not a pin: the bridge resolves each `--type` to the **latest** matching Gemini id from your live `agy models` list at runtime (falling back down the account-tier ladder when a plan offers Hydrogen only), so it tracks agy version bumps and quota tiers with no plugin update. Omit `--type` to default to `code`. Override the model with `--model MODEL` — verified against `agy` 1.5.19 (captured 2026-11-29): `--model` accepts bare ids (e.g. `gemini-4-neon-high`), display names (e.g. `Gemini 4 Carbon (High)`), and `config/model-map.json` aliases (e.g. `hydrogen`, `neon`, `carbon`, `orchestrator`, `flash`, `pro`); run `agy models` for the current list of IDs and display names.
 
 ## Requirements
 
@@ -47,7 +47,7 @@ Recommended, not required: `timeout` or `gtimeout` (coreutils). Every agy call i
 
 **1. Install and authenticate agy.**
 
-Follow the agy project's installation instructions. After installing, run `agy` once interactively to complete the OAuth flow. Credentials land in `~/.gemini/antigravity-cli/`.
+Follow the agy project's installation instructions. After installing, run `agy` once interactively to complete the OAuth flow. Credentials land under `~/.gemini/`.
 
 **2. Install dependencies.**
 
@@ -133,12 +133,12 @@ agy-bridge --types
 Expected output:
 
 ```
-type         model                          timeout
-search       gemini-*-flash-high (latest)   300s
-code         gemini-*-pro-high (latest)     600s
-analysis     gemini-*-pro-high (latest)     600s
-review       gemini-*-pro-high (latest)     600s
-implement    gemini-*-pro-high (latest)     600s
+type         model                              timeout
+search       hydrogen-high / flash-high         300s
+code         neon-high (carbon/hydrogen)        600s
+analysis     neon-high (carbon/hydrogen)        600s
+implement    neon-high (carbon/hydrogen)        600s
+review       carbon-high (neon/hydrogen)        600s
 ```
 
 **6. Uninstall.**
@@ -171,6 +171,11 @@ echo "query" | agy-bridge --type search --json
 # digest (findings + file:line) instead of a raw dump, keeping your context lean.
 # Warns on stderr if the reply comes back dump-sized (tune with --digest-warn-chars).
 echo "Map the auth flow end to end" | agy-bridge --type analysis --digest
+
+# Reasoning tier + structured JSON Schema output (forces --output-format json & unwraps)
+agy-bridge --type review --effort medium --add-dir ./scripts \
+  --json-schema '{"type":"object","properties":{"issues":{"type":"array"}}}' \
+  -- "Audit scripts/agy_bridge.sh for argument bugs."
 ```
 
 JSON output:
@@ -178,7 +183,7 @@ JSON output:
 ```json
 {
   "success": true,
-  "model_used": "gemini-3.6-flash-high",
+  "model_used": "gemini-4-hydrogen-high",
   "type": "search",
   "duration_seconds": 9,
   "response": "..."
@@ -224,7 +229,7 @@ The plugin installs a `SubagentStart` hook (`hooks/agy-subagent-policy.sh`, wire
 | `ERROR: agy-delegate ... is installed, but this launcher is pinned to ...` | The plugin was updated but the wrapper is still pinned to the old version; it refuses to run the stale copy (exit `127`) until you repin — run the command it prints, or re-run `/agy-setup`'s install command. `agy-bridge` and the `gemini` shim behave identically here because both wrappers are generated by the same `write_wrapper()` implementation in the installer, invoked once per launcher — one code path reached from two call sites, not two behaviours. |
 | `agy: command not found` | Add `~/.local/bin` to `$PATH`: bash/zsh: `export PATH="$HOME/.local/bin:$PATH"` · fish: `fish_add_path ~/.local/bin` |
 | Response missing source URLs | Use `--type search` |
-| Model name rejected | The `gemini` shim never rejects a name it merely does not recognize — it passes the name through to agy unchanged, which is why the error you see here is agy's own: `Error: invalid model selection (--model "NAME" --effort ""): model NAME is not recognized as a known model or custom model in settings`, followed by an `Available models:` list. It warns on stderr with `WARNING: model '<NAME>' did not resolve against the agy model list; passing it through unchanged` only when a usable model list exists that does not contain the name; with no usable list (the row below) the same name passes through silently instead. `agy-bridge` differs here because it refuses an unknown `--model` itself with exit `2` (`ERROR: unknown --model '<NAME>'; run 'agy models' for valid names`) before agy is ever called: the shim shadows the system `gemini` for every PATH caller that never opted into agy, so it must not refuse a name it does not recognize, while the bridge is an explicit, watched invocation that can validate up front. Run `agy models` for the current ids and display names. |
+| Model name rejected | The `gemini` shim never rejects a name it merely does not recognize — it passes the name through to agy unchanged, which is why the error you see here is agy's own: `error: invalid model selection (--model "NAME" --effort ""): model NAME is not recognized as a known model or custom model in settings`, followed by an `Available models:` list. It warns on stderr with `WARNING: model '<NAME>' did not resolve against the agy model list; passing it through unchanged` only when a usable model list exists that does not contain the name; with no usable list (the row below) the same name passes through silently instead. `agy-bridge` differs here because it normalizes exact display names and `config/model-map.json` aliases first and then refuses an unknown `--model` itself with exit `2` (`ERROR: unknown --model '<NAME>'; run 'agy models' for valid names`) before agy is ever called: the shim shadows the system `gemini` for every PATH caller that never opted into agy, so it must not refuse a name it does not recognize, while the bridge is an explicit, watched invocation that can validate up front. Run `agy models` for the current ids and display names. |
 | Exit code 2 (`agy model list contains no 'gemini-' ids; agy may be unauthenticated`) | The fetched (or cached) model list has no `gemini-`-prefixed ids — agy is degraded or unauthenticated, not a bad `--type`. Only `agy-bridge` emits this message and exits 2 on it; the `gemini` shim has no matching check and degrades quietly on the same input instead. `agy-bridge` and the `gemini` shim diverge here because the shim shadows the system `gemini` for every PATH caller (Octopus, Metaswarm, interactive shells) that never opted into agy, so a stderr warning there would be box-wide noise, while the bridge is an explicit, watched invocation where a loud failure costs nothing — a `gemini-`-less list is degraded agy, not evidence that a real alias like `flash` is unknown, so the shim lets the request reach agy unchanged instead of guessing. Run `agy models` directly to see its raw output, and re-authenticate if needed. |
 | Exit code 124 (`ERROR: agy timeout after <N>s` on stderr — byte-identical in `agy-bridge` and the `gemini` shim; `agy-bridge --json` instead emits `"error": "Timeout after <N>s"`, a differently-worded JSON literal with no `ERROR: agy` prefix and a capital `T` — the shim has no JSON arm for this branch at all) | Timeout — simplify the query or pass `--timeout 600`. `agy-bridge` and the `gemini` shim diverge here because the bridge's timeout arm forks on `--json` and wraps the message in its JSON envelope, while the shim's timeout arm sits ahead of any output-format check and always writes plain text to stderr with exit `124` — a caller that asked the shim for `--output-format json` still gets no envelope for a timed-out call. |
 | Exit code 137 (`agy killed (signal 9) after Ns, before its Ms bound -- possible OOM or external kill`, followed by `: <agy's stderr>` when agy wrote to stderr — nothing is appended when it didn't) | An external kill (OOM killer, `kill -9`, container preemption) landed before the bound elapsed, so it isn't the entry point's own `-k` escalation. `agy-bridge` and the `gemini` shim word this identically. Check the host/container for memory pressure — raising the timeout won't help. |
@@ -315,24 +320,23 @@ NOTICE: bash watchdog fallback killed the bounded call after its bound (exit 124
 ### Model name mapping
 
 Model names are resolved against the **live `agy models` list**, never against a
-hardcoded version. `config/model-map.json` maps a gemini name to a model *class*;
-the shim then picks the newest live id matching `gemini-<version>-<class>` — the
-same `sort -V | tail -1` rule `agy_bridge.sh` uses for `--type`. A new agy model
-generation is picked up automatically, with no edit to this repo.
+hardcoded version. `config/model-map.json` maps a gemini name or Gemini 4 alias to a model *class*;
+the shim and bridge then pick the newest live id down that class's fallback ladder (so newer
+`gemini-4-hydrogen-*` / `gemini-4-neon-*` / `gemini-4-carbon-*` models are selected seamlessly
+even when callers pass legacy `flash` / `pro` / `gemini-3.x` / `gemini-2.5` or retiring `argon` names).
+A new agy model generation is picked up automatically, with no edit to scripts.
 
-| gemini name | agy class | resolves to |
-|-------------|-----------|-------------|
-| `pro` (Metaswarm default) | `pro-high` | newest `gemini-*-pro-high` |
-| `gemini-pro` / `gemini-3.1-pro` / `gemini-3.1-pro-high` | `pro-high` | newest `gemini-*-pro-high` |
-| `gemini-3.1-pro-low` | `pro-low` | newest `gemini-*-pro-low` |
-| `flash` / `gemini-flash` | `flash-high` | newest `gemini-*-flash-high` |
-| `gemini-3.6-flash` / `gemini-3.6-flash-high` | `flash-high` | newest `gemini-*-flash-high` |
-| `gemini-3.6-flash-medium` / `gemini-3.5-flash-medium` | `flash-medium` | newest `gemini-*-flash-medium` |
-| `gemini-3.6-flash-low` / `gemini-3.5-flash-low` | `flash-low` | newest `gemini-*-flash-low` |
-| `gemini-3.5-flash` / `gemini-3.5-flash-high` | `flash-high` | newest `gemini-*-flash-high` |
-| `gemini-2.5-pro` / `gemini-2.5-flash` (legacy) | `pro-high` / `flash-high` | newest of that class |
+| input name / alias | agy class | resolves to (fallback ladder) |
+|--------------------|-----------|-------------------------------|
+| `flash` / `gemini-flash` / `gemini-3.5..3.8-flash` | `flash-high` | `hydrogen-high` -> `flash-high` |
+| `hydrogen` / `gemini-hydrogen` / `hydrogen-{low,medium,high,xhigh}` | `hydrogen-*` | matching `gemini-*-hydrogen-*` |
+| `pro` / `gemini-pro` / `gemini-3.1-pro` (Metaswarm default) | `pro-high` | `neon-high` -> `carbon-high` -> `pro-high` -> `hydrogen-high` |
+| `neon` / `gemini-neon` / `neon-{low,medium,high,xhigh}` | `neon-*` | matching `gemini-*-neon-*` |
+| `carbon` / `gemini-carbon` / `carbon-{low,medium,high}` | `carbon-*` | matching `gemini-*-carbon-*` |
+| `argon` / `gemini-4-argon*` / `gemini-pro-orchestrator-argon` (retiring aliases) | `neon-*` / `orchestrator-neon` | `gemini-*-neon-*` / `gemini-pro-orchestrator-neon` (live id honored while present) |
+| `orchestrator` / `orchestrator-neon` / `orchestrator-carbon` | `orchestrator-*` | `gemini-pro-orchestrator-neon` -> `gemini-pro-orchestrator` |
 | a name that is a live agy id | — | itself, unchanged (an explicit pin is never upgraded) |
-| any other string | — | pass through unchanged, with a warning on stderr |
+| any other string | — | shim: pass through with stderr warning · bridge: exit 2 (`unknown --model`) |
 
 Aliases are in `config/model-map.json` — add them there without touching scripts.
 Values must be classes, never ids or display names: a pinned name goes stale the
@@ -367,7 +371,7 @@ backup, no shadow scan) — use `scripts/install.sh` for the hardened path.
 No changes needed. Octopus checks `command -v gemini`; the shim satisfies that check. To override the model:
 
 ```bash
-export OCTOPUS_GEMINI_MODEL="gemini-3.6-flash"
+export OCTOPUS_GEMINI_MODEL="flash"
 ```
 
 ### Metaswarm configuration
@@ -384,6 +388,8 @@ scripts/uninstall.sh           — reverses install (signature-checked, idempote
 scripts/agy_bridge.sh          — typed bridge (execed by the ~/.local/bin/agy-bridge wrapper)
 scripts/gemini_shim.sh         — drop-in gemini CLI shim (execed by the ~/.local/bin/gemini wrapper)
 skills/agy-delegate/SKILL.md   — skill definition
+skills/agy-delegate/references/prompting.md — Gemini 4 prompting reference
+skills/gemini-3-prompting/SKILL.md — compatibility prompting skill (Gemini 4 + GEMINI.md delivery)
 config/provider.md             — provider details, auth, timeout guidance
 config/model-map.json          — gemini alias → agy model class (resolved live, never pinned)
 config/policies/               — GEMINI.md tool restriction policies (one file per mode)
@@ -401,6 +407,15 @@ tests/fixtures/                — captured real-agy output the fake and CC05 ar
 ```
 
 ## Changelog
+
+### 1.7.0
+
+- **Gemini 4 dynamic routing & account-tier fallback**: Both `agy_bridge.sh` and `gemini_shim.sh` now resolve `--type` (`search` -> `hydrogen-high`/`flash-high`; `code`/`analysis`/`implement` -> `neon-high`; `review` -> `carbon-high`) with automatic fallback down `carbon` -> `pro` -> `hydrogen` so Hydrogen-only plans keep working without errors. Added `config/model-map.json` aliases for `hydrogen*`, `neon*`, `carbon*`, retiring `argon*` -> `neon-*`, `orchestrator*`, explicit `pro-*`/`flash-*` classes, and `gemini-3.{7,8}-flash*`.
+- **Reasoning effort & structured JSON Schema**: Added `--effort low|medium|high|xhigh|max` and `--json-schema JSON|PATH` to `agy_bridge.sh`. Suffixed Gemini 4 IDs absorb matching effort without passing conflicting flags to `agy` (rejecting mismatched tiers or Orchestrator with exit 2); `--json-schema` forces `--output-format json` and cleanly unwraps `structured_output` (without double-wrapping `--json`).
+- **Display-name / alias `--model` & clean `agy models` stderr**: `agy-bridge --model` now resolves exact display names (`"Gemini 4 Carbon (High)"`) and `config/model-map.json` aliases in addition to live IDs, and truncates healthy progress spinner stderr once valid `^gemini-` IDs arrive while keeping degraded/failure diagnostics intact. Updated `scripts/install.sh` smoke test to `-m flash-low`.
+- **Modern `agy` MCP config discovery & `1.5.x` policies**: Autodetect in `agy_bridge.sh` and `scripts/install.sh` now checks `~/.gemini/config/mcp_config.json` first (skipping `"disabled": true` entries) with legacy fallbacks, never caching workspace `.agents/mcp_config.json` globally. All 7 `config/policies/*.md` files now guard `edit_file`, `create_file`, `start_subagent`, `swarm`, `run_workflow`, `ctx_shell`/`ctx_execute`/`ctx_patch`/`ctx_edit`/`ctx_call`, and non-read `call_mcp_tool`/`mcp__*`.
+- **Token efficiency & fast inline Claude execution (closes #2, closes `delegate-agy-rdu`)**: Updated `skills/agy-delegate/SKILL.md`, `.claude/commands/agy{,-review,-search}.md`, `hooks/agy-subagent-policy.sh`, `skills/gemini-3-prompting/SKILL.md`, and new `skills/agy-delegate/references/prompting.md` for inline `Bash` execution (avoiding foreground `ctx_shell` >110s auto-detach and redundant subagent token burn), pointer-first `--add-dir`, `--digest`, and accurate `GEMINI.md` `TASK:` delivery. Pinned `agents/agy-delegate-{code,search}.md` to `model: haiku` with `tools: [Bash]` only.
+- **Refreshed live `agy 1.5.19` evidence**: Updated `tests/contract-check.sh` and refreshed `tests/fixtures/*` against live `agy 1.5.19` (`2026-11-29`).
 
 ### 1.6.3
 

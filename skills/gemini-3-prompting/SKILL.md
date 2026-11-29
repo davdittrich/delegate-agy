@@ -3,65 +3,61 @@ name: gemini-3-prompting
 description: How to write effective prompts when delegating to or reviewing with agy (Gemini via the Antigravity CLI). Use when constructing an agy-bridge prompt for --type search/code/analysis/review/implement, when a delegated result comes back off-target, or when writing an adversarial review brief for Gemini. Triggers on: delegate to agy, ask Gemini, agy prompt, second opinion, review with Gemini.
 ---
 
-# Prompting Gemini 3 through agy
+# Prompting Gemini through agy-bridge
 
-You drive `agy` (Antigravity, Gemini) in **print mode** through `agy-bridge`. Print mode is headless: one prompt in, one result out. The agent **cannot stop to ask a clarifying question**, so the prompt you send is the entire brief. Write it like a work order for a fast, literal junior engineer.
+You drive `agy` (Antigravity, Gemini 4: `Hydrogen`, `Neon`, `Carbon`, and `Orchestrator`) in headless **print mode** through `agy-bridge`. `agy` runs one-shot and **cannot ask a clarifying question**, so the prompt you send is the complete work order.
 
-The prompt travels via **stdin**; agy reads files itself from its workspace (`--type code/analysis/review/implement` grant read access). So describe *what to do*, point at *where to look*, and let agy read.
+## How Prompts and Files Reach agy
 
-## How Gemini 3 behaves — and how to prompt for it
+`agy-bridge` embeds your assembled brief into a per-run `0600` `GEMINI.md` (`--- TASK:` section) and invokes `agy` inside a temporary workdir with `--sandbox`, passing only a static `--print` pointer so large or sensitive inputs stay off `argv` and `ps`. By default `agy` cannot see your repository — pass `--add-dir <narrow-dir>` so `agy` reads target files itself instead of burning Claude context reading and piping whole files, or pipe only targeted diffs (`git diff ...`).
 
-1. **It follows instructions literally.** "Fix the bug" → it fixes *a* bug its own way. "Make `parseDate` return `null` on empty input and add a test" → exactly that. Spell out the target behavior, not the vibe.
-2. **It is terse by default.** Gemini 3 gives direct answers and skips narration. If you want a written plan or an explanation, ask for it explicitly.
-3. **It plans and decomposes well.** Give it the *goal* and the *constraints*; let it own the *how*. Over-scripting each step fights the model.
-4. **Long context, but order matters.** Put the data/code/diff **first**, then your instruction **last**. Anchor the ask to the material ("Based on the diff above, …").
-5. **Negative constraints go LAST.** "Do NOT touch the public API", "do NOT reformat unrelated files" — Gemini 3 can drop a negative constraint that appears too early in a long prompt. Put the *don'ts* at the very end. (This is why `--digest` appends its contract last.)
-6. **One markup style.** Markdown headings or simple labels are enough. Don't mix XML tags and Markdown in the same prompt.
+Invoke `agy-bridge` directly via `Bash` (avoid foreground `ctx_shell` for >100s runs due to ~110s auto-detach).
 
-Model selection is a **flag, not a sentence.** agy exposes `--model`; the bridge auto-selects per `--type` (search→Flash, everything else→Pro). Never write "use Gemini Pro" inside the prompt — pass `--model "<exact name>"` instead (`agy models` for names).
+## How Gemini Behaves — and How to Prompt It
 
-## A solid delegate prompt has five parts
+1. **Literal instruction following:** Specify exact behavior and acceptance checks ("find off-by-one bugs and return `file:line` + patch") rather than vague asks.
+2. **Data first, question last:** When piping a diff or snippet, put the artifact first and anchor your request directly after ("Based on the diff above, ...").
+3. **Negative constraints last:** Put exclusions ("Do NOT comment on formatting", "Do NOT edit files") at the very end so long context does not dilute them. (`--digest` appends its contract last automatically.)
+4. **Right-size reasoning and output via flags:**
+   - `--effort low|medium|high|xhigh|max`: Tunes Gemini 4 tier selection (`low`/`medium` for quick triage, `high` default, `xhigh` on Neon/Hydrogen for hard synthesis; invalid on `orchestrator` or mismatched suffixed `--model`).
+   - `--digest`: Collapses output to findings + `file:line` references without raw file echoes.
+   - `--json-schema JSON|PATH`: Forces `--output-format json` and unwraps `structured_output`.
+   - `--model "ID|Display Name|alias"`: Override auto-routing (`hydrogen`, `neon`, `carbon`, `argon`, `orchestrator`, `flash`, `pro`).
+5. **Single markup format:** Use plain Markdown sections or labels; avoid mixing XML and Markdown tags.
 
-1. **Goal** — one sentence, the outcome you want.
-2. **Acceptance criteria** — how *you* will know it's done (tests pass, endpoint returns X, build green). Turns a vague request into a checkable one.
-3. **Where to look** — the files, dirs, or modules that matter. Saves agy a blind search.
-4. **Scope boundaries** — what NOT to touch (other modules, public API shape, unrelated formatting). **Put these last.**
-5. **Output expectation** — code change only, or also a short summary of what changed and why. Add `--digest` when you only want the compressed findings.
+## Five-Part Prompt Structure
 
-Keep it tight. A focused 8-line brief beats a 40-line essay; over-stuffed context buries the actual ask.
+1. **Goal** — one sentence naming the exact outcome.
+2. **Acceptance criteria** — checkable proof of correctness.
+3. **Where to look** — specific file/dir paths (paired with `--add-dir`).
+4. **Output format** — desired shape (or pair with `--digest` / `--json-schema`).
+5. **Scope exclusions (LAST)** — what NOT to touch or include.
 
-## Choosing the --type (and what it may touch)
+## Choosing `--type`
 
-| Use | `--type` | When |
-|-----|----------|------|
-| Web-grounded lookup with source URLs | `search` | "latest", pricing, release notes, changelogs |
-| Read-only reasoning over code | `code` / `analysis` | "explain how X works", root-cause, large-file analysis — no writes |
-| Adversarial second opinion on a diff | `review` | independent cross-model critique; read-only, adversarial framing |
-| Actually write files | `implement` | agy reads + writes; still no shell exec |
+| Need | `--type` | Model class (fallback) |
+|------|----------|------------------------|
+| Grounded web lookup with URLs | `search` | `hydrogen-high` (`flash-high`) |
+| Read-only coding/root-cause analysis | `code` / `analysis` | `neon-high` (`carbon-high` -> `pro-high` -> `hydrogen-high`) |
+| Adversarial critique on diffs or plans | `review` | `carbon-high` (`neon-high` -> `pro-high` -> `hydrogen-high`) |
+| Write files inside granted `--add-dir` | `implement` | `neon-high` (`carbon-high` -> `pro-high` -> `hydrogen-high`) |
 
-If unsure whether a task should write, start read-only (`code`) to get the plan, then re-run `implement` to apply it. Always **verify agy's output yourself** — a different model has different blind spots, and it can be confidently wrong.
+Always verify `agy`'s output independently. Empty stdout (`exit 3`) is classified as `quota`, `auth`, or `empty_output` rather than silent success.
 
-## Examples (on this bridge)
+## Examples
 
 ```bash
-# Investigation — data-first, question anchored, read-only
-echo "Given src/auth/*.ts, explain how token refresh is triggered and where it can race." \
-  | agy-bridge --type analysis
+# Pointer-first investigation (keeps Claude context free of file dumps)
+agy-bridge --type analysis --effort medium --digest --add-dir ./src/auth -- \
+  "Explain how token refresh triggers in src/auth and identify any race conditions. Do NOT propose unrelated refactors."
 
-# Adversarial review — the diff is the material, the ask is last, negative constraint LAST
-git diff main...HEAD | { cat; echo; echo "Review the diff above for correctness and edge cases. \
-Be skeptical. Do NOT comment on formatting."; } | agy-bridge --type review
+# Adversarial diff critique via Bash pipe
+{ git diff main...HEAD; printf '\nCritique the diff above for correctness and edge cases. Do NOT comment on style.\n'; } \
+  | agy-bridge --type review --digest
 
-# Delegation with the 5-part brief + digest (compressed reply)
-agy-bridge --type code --digest -- "Goal: list every retry site. \
-Acceptance: a table of file:line + backoff strategy. Where: src/net/**. \
-Output: digest only. Do NOT include unrelated files."
+# Structured output extraction
+agy-bridge --type code --add-dir ./src --json-schema '{"type":"object","properties":{"bugs":{"type":"array"}}}' -- \
+  "List verified bugs in ./src with file:line and severity."
 ```
 
-## Limits to be honest about
-
-- **Print mode won't ask questions.** Ambiguity becomes a guess — front-load the detail.
-- **Empty reply = failure, not silence.** agy exits 0 with empty stdout on quota `RESOURCE_EXHAUSTED (429)`; the bridge/shim now fail loud (exit 3) with the reason. Wait for reset — re-prompting won't help.
-- **Auth is the user's job.** OAuth via Google account, no API key.
-
-See also: [`skills/agy-delegate/SKILL.md`](../agy-delegate/SKILL.md) for when to reach for the bridge and its type/model routing.
+See also: [`skills/agy-delegate/SKILL.md`](../agy-delegate/SKILL.md) and [`skills/agy-delegate/references/prompting.md`](../agy-delegate/references/prompting.md).

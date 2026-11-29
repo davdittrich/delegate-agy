@@ -466,6 +466,56 @@ load_models() {
     return 0
 }
 
+_resolve_gemini_class() {
+    local class="$1" models="$2" pat resolved=""
+    local -a pats=()
+    case "$class" in
+        search|search-high|flash-high)
+            pats=('^gemini-[0-9.]+-hydrogen-high$' '^gemini-[0-9.]+-flash-high$') ;;
+        search-medium|flash-medium)
+            pats=('^gemini-[0-9.]+-hydrogen-medium$' '^gemini-[0-9.]+-flash-medium$') ;;
+        search-low|flash-low)
+            pats=('^gemini-[0-9.]+-hydrogen-low$' '^gemini-[0-9.]+-flash-low$') ;;
+        search-xhigh|flash-xhigh|hydrogen-xhigh)
+            pats=('^gemini-[0-9.]+-hydrogen-xhigh$') ;;
+        search-max|flash-max|hydrogen-max)
+            pats=('^gemini-[0-9.]+-hydrogen-max$' '^gemini-[0-9.]+-flash-max$' '^gemini-[0-9.]+-hydrogen-xhigh$') ;;
+        neon-max)
+            pats=('^gemini-[0-9.]+-neon-max$' '^gemini-[0-9.]+-neon-xhigh$') ;;
+        pro|pro-high)
+            pats=('^gemini-[0-9.]+-neon-high$' '^gemini-[0-9.]+-carbon-high$' '^gemini-[0-9.]+-pro-high$' '^gemini-[0-9.]+-hydrogen-high$') ;;
+        pro-medium)
+            pats=('^gemini-[0-9.]+-neon-medium$' '^gemini-[0-9.]+-carbon-medium$' '^gemini-[0-9.]+-pro-medium$' '^gemini-[0-9.]+-hydrogen-medium$') ;;
+        pro-low)
+            pats=('^gemini-[0-9.]+-neon-low$' '^gemini-[0-9.]+-carbon-low$' '^gemini-[0-9.]+-pro-low$' '^gemini-[0-9.]+-hydrogen-low$') ;;
+        pro-xhigh)
+            pats=('^gemini-[0-9.]+-neon-xhigh$' '^gemini-[0-9.]+-hydrogen-xhigh$') ;;
+        pro-max)
+            pats=('^gemini-[0-9.]+-neon-max$' '^gemini-[0-9.]+-neon-xhigh$' '^gemini-[0-9.]+-hydrogen-xhigh$') ;;
+        review|review-high)
+            pats=('^gemini-[0-9.]+-carbon-high$' '^gemini-[0-9.]+-neon-high$' '^gemini-[0-9.]+-pro-high$' '^gemini-[0-9.]+-hydrogen-high$') ;;
+        review-medium)
+            pats=('^gemini-[0-9.]+-carbon-medium$' '^gemini-[0-9.]+-neon-medium$' '^gemini-[0-9.]+-pro-medium$' '^gemini-[0-9.]+-hydrogen-medium$') ;;
+        review-low)
+            pats=('^gemini-[0-9.]+-carbon-low$' '^gemini-[0-9.]+-neon-low$' '^gemini-[0-9.]+-pro-low$' '^gemini-[0-9.]+-hydrogen-low$') ;;
+        review-xhigh)
+            pats=('^gemini-[0-9.]+-neon-xhigh$' '^gemini-[0-9.]+-hydrogen-xhigh$') ;;
+        review-max)
+            pats=('^gemini-[0-9.]+-neon-max$' '^gemini-[0-9.]+-neon-xhigh$' '^gemini-[0-9.]+-hydrogen-xhigh$') ;;
+        orchestrator-neon)
+            pats=('^gemini-pro-orchestrator-neon$' '^gemini-pro-orchestrator$') ;;
+        orchestrator-carbon)
+            pats=('^gemini-pro-orchestrator$') ;;
+        *)
+            pats=("^gemini-[0-9.]+-${class}\$") ;;
+    esac
+    for pat in "${pats[@]}"; do
+        resolved=$(printf '%s\n' "$models" | grep -E "$pat" | sort -V | tail -1) || resolved=""
+        [[ -n "$resolved" ]] && { printf '%s\n' "$resolved"; return 0; }
+    done
+    return 1
+}
+
 map_model() {
     local m="$1" map_file class resolved=""
     # A name that is a live id RIGHT NOW is honored verbatim — an explicit pin
@@ -481,7 +531,7 @@ import json, sys
 print(json.load(open(sys.argv[1])).get(sys.argv[2], ''))
 " "$map_file" "$m" 2>/dev/null) || class=""
     if [[ -n "$class" && -n "$LIVE_MODELS" ]]; then
-        resolved=$(printf '%s\n' "$LIVE_MODELS" | grep -E "^gemini-[0-9.]+-${class}\$" | sort -V | tail -1) || resolved=""
+        resolved=$(_resolve_gemini_class "$class" "$LIVE_MODELS") || resolved=""
     fi
     if [[ -n "$resolved" ]]; then
         printf '%s\n' "$resolved"; return 0

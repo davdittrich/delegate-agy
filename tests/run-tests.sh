@@ -113,26 +113,64 @@ _run() {
 }
 
 # _cc_expect_model CLASS [FIXTURE_PATH] -- derive the expected model id for
-# CLASS (e.g. flash-high, pro-high) from a fixture with the shipped rule,
-# byte-for-byte: scripts/agy_bridge.sh's
-# grep -E '^gemini-[0-9.]+-<class>$' | sort -V | tail -1. FIXTURE_PATH is
-# optional and defaults to $HERE/fixtures/agy-models.tsv, so R2 and R4 read
-# the real capture while task 3's derivation-edges case drives this same
-# byte-identical derivation over synthetic lists it writes into the sandbox
-# (F3) -- one parameter, two callers, no override variable and no
-# reimplementation of the rule at either call site. An unreadable fixture or
-# an empty result is FATAL naming the path read, following _purebin()'s
-# missing-tool discipline -- a vacuous expectation would make every caller
-# compare nothing to nothing.
+# CLASS (e.g. flash-high, pro-high, review-high, neon-high) from a fixture
+# using the shipped class-fallback ladder (identical to _resolve_gemini_class
+# in scripts/agy_bridge.sh and scripts/gemini_shim.sh).
 _cc_expect_model() {
-    local class="$1" fixture="${2:-$HERE/fixtures/agy-models.tsv}" id
+    local class="$1" fixture="${2:-$HERE/fixtures/agy-models.tsv}" ids id pat
     if [[ ! -r "$fixture" ]]; then
         printf 'FATAL: _cc_expect_model cannot read fixture %s\n' "$fixture" >&2
         exit 1
     fi
-    id="$(grep -v '^#' "$fixture" | cut -f1 | grep -E "^gemini-[0-9.]+-${class}\$" | sort -V | tail -1)"
+    ids="$(grep -v '^#' "$fixture" | cut -f1)"
+    local -a pats=()
+    case "$class" in
+        search|search-high|flash-high)
+            pats=('^gemini-[0-9.]+-hydrogen-high$' '^gemini-[0-9.]+-flash-high$') ;;
+        search-medium|flash-medium)
+            pats=('^gemini-[0-9.]+-hydrogen-medium$' '^gemini-[0-9.]+-flash-medium$') ;;
+        search-low|flash-low)
+            pats=('^gemini-[0-9.]+-hydrogen-low$' '^gemini-[0-9.]+-flash-low$') ;;
+        search-xhigh|flash-xhigh|hydrogen-xhigh)
+            pats=('^gemini-[0-9.]+-hydrogen-xhigh$') ;;
+        search-max|flash-max|hydrogen-max)
+            pats=('^gemini-[0-9.]+-hydrogen-max$' '^gemini-[0-9.]+-flash-max$' '^gemini-[0-9.]+-hydrogen-xhigh$') ;;
+        neon-max)
+            pats=('^gemini-[0-9.]+-neon-max$' '^gemini-[0-9.]+-neon-xhigh$') ;;
+        pro|pro-high)
+            pats=('^gemini-[0-9.]+-neon-high$' '^gemini-[0-9.]+-carbon-high$' '^gemini-[0-9.]+-pro-high$' '^gemini-[0-9.]+-hydrogen-high$') ;;
+        pro-medium)
+            pats=('^gemini-[0-9.]+-neon-medium$' '^gemini-[0-9.]+-carbon-medium$' '^gemini-[0-9.]+-pro-medium$' '^gemini-[0-9.]+-hydrogen-medium$') ;;
+        pro-low)
+            pats=('^gemini-[0-9.]+-neon-low$' '^gemini-[0-9.]+-carbon-low$' '^gemini-[0-9.]+-pro-low$' '^gemini-[0-9.]+-hydrogen-low$') ;;
+        pro-xhigh)
+            pats=('^gemini-[0-9.]+-neon-xhigh$' '^gemini-[0-9.]+-hydrogen-xhigh$') ;;
+        pro-max)
+            pats=('^gemini-[0-9.]+-neon-max$' '^gemini-[0-9.]+-neon-xhigh$' '^gemini-[0-9.]+-hydrogen-xhigh$') ;;
+        review|review-high)
+            pats=('^gemini-[0-9.]+-carbon-high$' '^gemini-[0-9.]+-neon-high$' '^gemini-[0-9.]+-pro-high$' '^gemini-[0-9.]+-hydrogen-high$') ;;
+        review-medium)
+            pats=('^gemini-[0-9.]+-carbon-medium$' '^gemini-[0-9.]+-neon-medium$' '^gemini-[0-9.]+-pro-medium$' '^gemini-[0-9.]+-hydrogen-medium$') ;;
+        review-low)
+            pats=('^gemini-[0-9.]+-carbon-low$' '^gemini-[0-9.]+-neon-low$' '^gemini-[0-9.]+-pro-low$' '^gemini-[0-9.]+-hydrogen-low$') ;;
+        review-xhigh)
+            pats=('^gemini-[0-9.]+-neon-xhigh$' '^gemini-[0-9.]+-hydrogen-xhigh$') ;;
+        review-max)
+            pats=('^gemini-[0-9.]+-neon-max$' '^gemini-[0-9.]+-neon-xhigh$' '^gemini-[0-9.]+-hydrogen-xhigh$') ;;
+        orchestrator-neon)
+            pats=('^gemini-pro-orchestrator-neon$' '^gemini-pro-orchestrator$') ;;
+        orchestrator-carbon)
+            pats=('^gemini-pro-orchestrator$') ;;
+        *)
+            pats=("^gemini-[0-9.]+-${class}\$") ;;
+    esac
+    id=""
+    for pat in "${pats[@]}"; do
+        id="$(printf '%s\n' "$ids" | grep -E "$pat" | sort -V | tail -1)"
+        [[ -n "$id" ]] && break
+    done
     if [[ -z "$id" ]]; then
-        printf 'FATAL: _cc_expect_model found no gemini-*-%s id in %s\n' "$class" "$fixture" >&2
+        printf 'FATAL: _cc_expect_model found no matching id for class %s in %s\n' "$class" "$fixture" >&2
         exit 1
     fi
     printf '%s' "$id"
@@ -308,9 +346,26 @@ fi
 S6_OUT="$(python3 - "$ROOT/config/model-map.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
-classes = {"pro-high", "pro-low", "flash-high", "flash-medium", "flash-low"}
+classes = {
+    "pro-high", "pro-medium", "pro-low",
+    "flash-high", "flash-medium", "flash-low",
+    "hydrogen-low", "hydrogen-medium", "hydrogen-high", "hydrogen-xhigh",
+    "neon-low", "neon-medium", "neon-high", "neon-xhigh",
+    "carbon-low", "carbon-medium", "carbon-high",
+    "review-low", "review-medium", "review-high", "review-xhigh",
+    "orchestrator-neon", "orchestrator-carbon",
+}
 required = {
     "pro", "gemini-pro", "flash", "gemini-flash",
+    "pro-high", "pro-medium", "pro-low",
+    "flash-high", "flash-medium", "flash-low",
+    "hydrogen", "gemini-hydrogen", "hydrogen-low", "hydrogen-medium", "hydrogen-high", "hydrogen-xhigh",
+    "neon", "gemini-neon", "neon-low", "neon-medium", "neon-high", "neon-xhigh",
+    "carbon", "gemini-carbon", "carbon-low", "carbon-medium", "carbon-high",
+    "argon", "gemini-argon", "gemini-4-argon", "gemini-4-argon-high", "gemini-4-argon-medium", "gemini-4-argon-low",
+    "orchestrator", "orchestrator-neon", "orchestrator-carbon", "gemini-pro-orchestrator-argon",
+    "gemini-3.8-flash", "gemini-3.8-flash-high", "gemini-3.8-flash-medium", "gemini-3.8-flash-low",
+    "gemini-3.7-flash", "gemini-3.7-flash-high", "gemini-3.7-flash-medium", "gemini-3.7-flash-low",
     "gemini-3.6-flash", "gemini-3.6-flash-high", "gemini-3.6-flash-medium",
     "gemini-3.6-flash-low", "gemini-3.5-flash", "gemini-3.5-flash-high",
     "gemini-3.5-flash-medium", "gemini-3.5-flash-low",
@@ -427,11 +482,12 @@ rm -f "$_R3_CACHE"
 
 # R3b: explicit --model is validated against the "id<TAB>display name" list agy
 # emits — the id must match even though the line carries a trailing display name.
-FAKE_AGY_STDOUT="ok" _run OUT RC bash "$BRIDGE" --type code --model gemini-3.1-pro-high --verbose -- "explicit model"
-if [[ "$RC" -eq 0 && "$OUT" == *"model=gemini-3.1-pro-high"* ]]; then
+_R3B_LIVE_ID="$(grep -v '^#' "$HERE/fixtures/agy-models.tsv" | grep -E $'^gemini-[^\t]+\t' | head -1 | cut -f1)"
+FAKE_AGY_STDOUT="ok" _run OUT RC bash "$BRIDGE" --type code --model "$_R3B_LIVE_ID" --verbose -- "explicit model"
+if [[ "$RC" -eq 0 && "$OUT" == *"model=$_R3B_LIVE_ID"* ]]; then
     ok "R3b explicit --model accepted against tab-separated agy models output"
 else
-    bad "R3b explicit --model accepted against tab-separated agy models output" "rc=$RC out=$OUT"
+    bad "R3b explicit --model accepted against tab-separated agy models output" "expected=$_R3B_LIVE_ID rc=$RC out=$OUT"
 fi
 
 # R3c: a stale cache written in the "id<TAB>display name" form normalizes on
@@ -689,6 +745,177 @@ if [[ "$R9F_OK" -eq 1 ]]; then
 else
     bad "R9f a zero-byte successful fetch with no cache reports the degraded diagnostic (D-07)" "$R9F_DETAIL"
 fi
+
+# G4_1..G4_4: Gemini 4 routing, --effort/--json-schema, display-name/alias --model,
+# and healthy agy models spinner suppression.
+_G4_DIR="$(mktemp -d "$SANDBOX/g4.XXXXXX")"
+cat > "$_G4_DIR/agy-models.tsv" <<'TSV'
+# synthetic Gemini 4 fixture
+gemini-4-neon-high	Gemini 4 Neon (High)
+gemini-4-neon-xhigh	Gemini 4 Neon (XHigh)
+gemini-4-neon-medium	Gemini 4 Neon (Medium)
+gemini-4-neon-low	Gemini 4 Neon (Low)
+gemini-4-carbon-medium	Gemini 4 Carbon (Medium)
+gemini-4-carbon-high	Gemini 4 Carbon (High)
+gemini-4-carbon-low	Gemini 4 Carbon (Low)
+gemini-4-hydrogen-high	Gemini 4 Hydrogen (High)
+gemini-4-hydrogen-xhigh	Gemini 4 Hydrogen (XHigh)
+gemini-4-hydrogen-medium	Gemini 4 Hydrogen (Medium)
+gemini-4-hydrogen-low	Gemini 4 Hydrogen (Low)
+gemini-pro-orchestrator-neon	Orchestrator (Neon)
+gemini-pro-orchestrator	Orchestrator (Carbon)
+TSV
+
+_G4_1_OK=1
+_G4_1_DETAIL=""
+for _g4_pair in "search:gemini-4-hydrogen-high" "code:gemini-4-neon-high" "analysis:gemini-4-neon-high" "implement:gemini-4-neon-high" "review:gemini-4-carbon-high"; do
+    _g4_t="${_g4_pair%%:*}"
+    _g4_exp="${_g4_pair##*:}"
+    rm -f "$HOME/.cache/agy-bridge-models"
+    AGY_FIXTURES_DIR="$_G4_DIR" FAKE_AGY_STDOUT="ok" _run OUT RC bash "$BRIDGE" --type "$_g4_t" --verbose -- "test $_g4_t"
+    if [[ "$RC" -ne 0 || "$OUT" != *"model=$_g4_exp"* ]]; then
+        _G4_1_OK=0
+        _G4_1_DETAIL="${_G4_1_DETAIL}${_g4_t}:rc=$RC,out=${OUT}; "
+    fi
+done
+
+_G4_HYDRO_DIR="$(mktemp -d "$SANDBOX/g4-hydro.XXXXXX")"
+cat > "$_G4_HYDRO_DIR/agy-models.tsv" <<'TSV'
+# Free/Plus Hydrogen-only fixture
+gemini-4-hydrogen-high	Gemini 4 Hydrogen (High)
+gemini-4-hydrogen-medium	Gemini 4 Hydrogen (Medium)
+gemini-4-hydrogen-low	Gemini 4 Hydrogen (Low)
+TSV
+for _g4_t in search code review; do
+    rm -f "$HOME/.cache/agy-bridge-models"
+    AGY_FIXTURES_DIR="$_G4_HYDRO_DIR" FAKE_AGY_STDOUT="ok" _run OUT RC bash "$BRIDGE" --type "$_g4_t" --verbose -- "hydro $_g4_t"
+    if [[ "$RC" -ne 0 || "$OUT" != *"model=gemini-4-hydrogen-high"* ]]; then
+        _G4_1_OK=0
+        _G4_1_DETAIL="${_G4_1_DETAIL}hydro-${_g4_t}:rc=$RC,out=${OUT}; "
+    fi
+done
+if [[ "$_G4_1_OK" -eq 1 ]] && diff -u <(sed -n '/^_resolve_gemini_class()/,/^}/p' "$BRIDGE") <(sed -n '/^_resolve_gemini_class()/,/^}/p' "$SHIM") >/dev/null 2>&1; then
+    ok "G4_1 Gemini 4 routing picks Hydrogen/Neon/Carbon by type, falls back on Hydrogen-only, and matches shim"
+else
+    bad "G4_1 Gemini 4 routing picks Hydrogen/Neon/Carbon by type, falls back on Hydrogen-only, and matches shim" "${_G4_1_DETAIL}parity_diff"
+fi
+
+# G4_2: --effort and --json-schema on agy_bridge.sh
+_G4_2_OK=1
+_G4_2_DETAIL=""
+rm -f "$HOME/.cache/agy-bridge-models"
+AGY_FIXTURES_DIR="$_G4_DIR" FAKE_AGY_STDOUT="ok" _run OUT RC bash "$BRIDGE" --type search --effort low --verbose -- "effort search"
+[[ "$RC" -eq 0 && "$OUT" == *"model=gemini-4-hydrogen-low"* ]] || { _G4_2_OK=0; _G4_2_DETAIL="${_G4_2_DETAIL}search-low:rc=$RC,out=$OUT; "; }
+
+AGY_FIXTURES_DIR="$_G4_DIR" FAKE_AGY_STDOUT="ok" _run OUT RC bash "$BRIDGE" --type code --effort xhigh --verbose -- "effort code"
+[[ "$RC" -eq 0 && "$OUT" == *"model=gemini-4-neon-xhigh"* ]] || { _G4_2_OK=0; _G4_2_DETAIL="${_G4_2_DETAIL}code-xhigh:rc=$RC,out=$OUT; "; }
+
+AGY_FIXTURES_DIR="$_G4_DIR" FAKE_AGY_STDOUT="ok" _run OUT RC bash "$BRIDGE" --type code --effort max --verbose -- "effort max"
+[[ "$RC" -eq 0 && "$OUT" == *"model=gemini-4-neon-xhigh"* ]] || { _G4_2_OK=0; _G4_2_DETAIL="${_G4_2_DETAIL}code-max:rc=$RC,out=$OUT; "; }
+
+AGY_FIXTURES_DIR="$_G4_DIR" FAKE_AGY_STDOUT="ok" _run OUT RC bash "$BRIDGE" --type code --model neon --effort max --verbose -- "alias max"
+[[ "$RC" -eq 0 && "$OUT" == *"model=gemini-4-neon-xhigh"* ]] || { _G4_2_OK=0; _G4_2_DETAIL="${_G4_2_DETAIL}alias-max:rc=$RC,out=$OUT; "; }
+
+AGY_FIXTURES_DIR="$_G4_DIR" _run OUT RC bash "$BRIDGE" --type code --effort turbo -- "bad effort"
+[[ "$RC" -eq 2 ]] || { _G4_2_OK=0; _G4_2_DETAIL="${_G4_2_DETAIL}bad-effort:rc=$RC; "; }
+
+AGY_FIXTURES_DIR="$_G4_DIR" _run OUT RC bash "$BRIDGE" --type code --model gemini-4-neon-high --effort low -- "conflict effort"
+[[ "$RC" -eq 2 ]] || { _G4_2_OK=0; _G4_2_DETAIL="${_G4_2_DETAIL}conflict-effort:rc=$RC; "; }
+
+AGY_FIXTURES_DIR="$_G4_DIR" _run OUT RC bash "$BRIDGE" --type code --model "Gemini 4 Neon (XHigh)" --effort max -- "display conflict"
+[[ "$RC" -eq 2 ]] || { _G4_2_OK=0; _G4_2_DETAIL="${_G4_2_DETAIL}display-conflict:rc=$RC; "; }
+
+AGY_FIXTURES_DIR="$_G4_DIR" _run OUT RC bash "$BRIDGE" --type code --model gemini-pro-orchestrator --effort low -- "orch effort"
+[[ "$RC" -eq 2 ]] || { _G4_2_OK=0; _G4_2_DETAIL="${_G4_2_DETAIL}orch-effort:rc=$RC; "; }
+
+_G4_2_UNSUF_DIR="$(mktemp -d "$SANDBOX/g4-unsuf.XXXXXX")"
+cat > "$_G4_2_UNSUF_DIR/agy-models.tsv" <<'TSV'
+gemini-4-neon-high	Gemini 4 Neon (High)
+claude-opus-5-5	Claude Opus 5.5
+TSV
+rm -f "$HOME/.cache/agy-bridge-models"
+_G4_2_UNSUF_DUMP="$SANDBOX/g4_2_unsuf.log"
+: > "$_G4_2_UNSUF_DUMP"
+AGY_FIXTURES_DIR="$_G4_2_UNSUF_DIR" FAKE_AGY_DUMP_ARGV="$_G4_2_UNSUF_DUMP" FAKE_AGY_STDOUT="ok" \
+    _run OUT RC bash "$BRIDGE" --type code --model claude-opus-5-5 --effort high -- "unsuffixed effort"
+[[ "$RC" -eq 0 ]] || { _G4_2_OK=0; _G4_2_DETAIL="${_G4_2_DETAIL}unsuf-rc=$RC; "; }
+grep -qx -- '--effort' "$_G4_2_UNSUF_DUMP" || { _G4_2_OK=0; _G4_2_DETAIL="${_G4_2_DETAIL}missing-unsuf-effort; "; }
+rm -rf "$_G4_2_UNSUF_DIR"
+rm -f "$HOME/.cache/agy-bridge-models"
+
+_G4_2_DUMP="$SANDBOX/g4_2_argv.log"
+_G4_2_ENV='{"conversation_id":"c1","status":"SUCCESS","response":"{\"ok\":true}","structured_output":{"ok":true},"duration_seconds":1}'
+: > "$_G4_2_DUMP"
+AGY_FIXTURES_DIR="$_G4_DIR" FAKE_AGY_DUMP_ARGV="$_G4_2_DUMP" FAKE_AGY_STDOUT="$_G4_2_ENV" \
+    _run OUT RC bash "$BRIDGE" --type code --effort medium --json-schema '{"type":"object"}' -- "schema test"
+[[ "$RC" -eq 0 && "$OUT" == '{"ok":true}' ]] || { _G4_2_OK=0; _G4_2_DETAIL="${_G4_2_DETAIL}schema-plain:rc=$RC,out=$OUT; "; }
+grep -qx -- '--output-format' "$_G4_2_DUMP" || { _G4_2_OK=0; _G4_2_DETAIL="${_G4_2_DETAIL}missing-output-format; "; }
+grep -qx -- '--json-schema' "$_G4_2_DUMP" || { _G4_2_OK=0; _G4_2_DETAIL="${_G4_2_DETAIL}missing-json-schema; "; }
+! grep -qx -- '--effort' "$_G4_2_DUMP" || { _G4_2_OK=0; _G4_2_DETAIL="${_G4_2_DETAIL}unexpected-effort-with-suffixed-model; "; }
+
+# Relative schema path resolved against caller CWD + primitive schema + invalid schema exit 2 + dict response fallback
+_G4_2_CWD="$(mktemp -d "$SANDBOX/g4-cwd.XXXXXX")"
+mkdir -p "$_G4_2_CWD/sub"
+printf '{"type":"object","required":["n"]}\n' > "$_G4_2_CWD/sub/s.json"
+( cd "$_G4_2_CWD" && AGY_FIXTURES_DIR="$_G4_DIR" FAKE_AGY_STDOUT="$_G4_2_ENV" bash "$BRIDGE" --type code --json-schema sub/s.json -- "rel schema" ) > "$SANDBOX/g4_rel.out" 2>&1
+[[ $? -eq 0 && "$(cat "$SANDBOX/g4_rel.out")" == '{"ok":true}' ]] || { _G4_2_OK=0; _G4_2_DETAIL="${_G4_2_DETAIL}rel-schema-fail; "; }
+rm -rf "$_G4_2_CWD"
+
+AGY_FIXTURES_DIR="$_G4_DIR" FAKE_AGY_STDOUT="$_G4_2_ENV" _run OUT RC bash "$BRIDGE" --type code --json-schema integer -- "prim schema"
+[[ "$RC" -eq 0 && "$OUT" == '{"ok":true}' ]] || { _G4_2_OK=0; _G4_2_DETAIL="${_G4_2_DETAIL}prim-schema:rc=$RC; "; }
+
+AGY_FIXTURES_DIR="$_G4_DIR" _run OUT RC bash "$BRIDGE" --type code --json-schema '{bad' -- "bad schema"
+[[ "$RC" -eq 2 ]] || { _G4_2_OK=0; _G4_2_DETAIL="${_G4_2_DETAIL}bad-schema:rc=$RC; "; }
+
+AGY_FIXTURES_DIR="$_G4_DIR" FAKE_AGY_STDOUT='{"response":{"k":1}}' _run OUT RC bash "$BRIDGE" --type code --json-schema '{"type":"object"}' -- "resp fallback"
+[[ "$RC" -eq 0 && "$OUT" == '{"k":1}' ]] || { _G4_2_OK=0; _G4_2_DETAIL="${_G4_2_DETAIL}resp-dict-fallback:rc=$RC,out=$OUT; "; }
+
+AGY_FIXTURES_DIR="$_G4_DIR" FAKE_AGY_STDOUT="$_G4_2_ENV" \
+    _run OUT RC bash "$BRIDGE" --type code --json --json-schema '{"type":"object"}' -- "schema json"
+_G4_2_JSON_OK="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("success") is True and d.get("structured_output")=={"ok":True} and d.get("response")=="{\"ok\":true}")' "$OUT" 2>/dev/null || echo "False")"
+[[ "$RC" -eq 0 && "$_G4_2_JSON_OK" == "True" ]] || { _G4_2_OK=0; _G4_2_DETAIL="${_G4_2_DETAIL}schema-json:rc=$RC,out=$OUT; "; }
+
+if [[ "$_G4_2_OK" -eq 1 ]]; then
+    ok "G4_2 --effort routing/guards and --json-schema (--output-format json + unwrapping) work cleanly"
+else
+    bad "G4_2 --effort routing/guards and --json-schema (--output-format json + unwrapping) work cleanly" "$_G4_2_DETAIL"
+fi
+
+# G4_3: Bridge accepts agy display names and model-map aliases (closes delegate-agy-abv)
+_G4_3_OK=1
+_G4_3_DETAIL=""
+AGY_FIXTURES_DIR="$_G4_DIR" FAKE_AGY_STDOUT="ok" _run OUT RC bash "$BRIDGE" --type code --model "Gemini 4 Carbon (High)" --verbose -- "display name"
+[[ "$RC" -eq 0 && "$OUT" == *"model=gemini-4-carbon-high"* ]] || { _G4_3_OK=0; _G4_3_DETAIL="${_G4_3_DETAIL}display:rc=$RC,out=$OUT; "; }
+
+AGY_FIXTURES_DIR="$_G4_DIR" FAKE_AGY_STDOUT="ok" _run OUT RC bash "$BRIDGE" --type code --model carbon --verbose -- "alias"
+[[ "$RC" -eq 0 && "$OUT" == *"model=gemini-4-carbon-high"* ]] || { _G4_3_OK=0; _G4_3_DETAIL="${_G4_3_DETAIL}alias:rc=$RC,out=$OUT; "; }
+
+AGY_FIXTURES_DIR="$_G4_DIR" _run OUT RC bash "$BRIDGE" --type code --model carbon --effort xhigh -- "missing tier"
+[[ "$RC" -eq 2 && "$OUT" == *"no live gemini model matching"* ]] || { _G4_3_OK=0; _G4_3_DETAIL="${_G4_3_DETAIL}missing-tier:rc=$RC,out=$OUT; "; }
+
+AGY_FIXTURES_DIR="$_G4_DIR" _run OUT RC bash "$BRIDGE" --type code --model bogus-99 -- "unknown"
+[[ "$RC" -eq 2 && "$OUT" == *"unknown --model"* ]] || { _G4_3_OK=0; _G4_3_DETAIL="${_G4_3_DETAIL}unknown:rc=$RC,out=$OUT; "; }
+
+if [[ "$_G4_3_OK" -eq 1 ]]; then
+    ok "G4_3 bridge normalizes display-name and alias --model values while still rejecting unknowns"
+else
+    bad "G4_3 bridge normalizes display-name and alias --model values while still rejecting unknowns" "$_G4_3_DETAIL"
+fi
+
+# G4_4: Healthy `agy models` spinner stderr is suppressed while degraded/failed stderr still surfaces
+rm -f "$HOME/.cache/agy-bridge-models"
+_G4_4_OUT="$SANDBOX/g4_4.out"
+_G4_4_ERR="$SANDBOX/g4_4.err"
+AGY_FIXTURES_DIR="$_G4_DIR" FAKE_AGY_MODELS_STDERR=$'\r⠋ Fetching available models...\n' FAKE_AGY_STDOUT="ok" \
+    bash "$BRIDGE" --type code -- "spinner check" > "$_G4_4_OUT" 2> "$_G4_4_ERR"
+_G4_4_RC=$?
+if [[ "$_G4_4_RC" -eq 0 && "$(cat "$_G4_4_OUT")" == "ok" && ! -s "$_G4_4_ERR" ]]; then
+    ok "G4_4 healthy 'agy models' spinner stderr is suppressed"
+else
+    bad "G4_4 healthy 'agy models' spinner stderr is suppressed" "rc=$_G4_4_RC err=$(cat "$_G4_4_ERR")"
+fi
+rm -f "$HOME/.cache/agy-bridge-models"
+rm -rf "$_G4_DIR" "$_G4_HYDRO_DIR"
 
 # R4: gemini_shim.sh -m flash resolves against the LIVE `agy models` list and
 # hands agy a real ID (delegate-agy-62x purge-guard). The map used to hold
@@ -1189,6 +1416,38 @@ else
     bad "ST6 version $ST6_VERSION in manifest+both command docs" "ok=$ST6_OK"
 fi
 
+# ST7: agy 1.5.x policy guards (edit_file, create_file, start_subagent, swarm,
+# run_workflow, non-read MCP bans) + Haiku Bash-only thin-dispatcher agents.
+ST7_OK=1
+ST7_DETAIL=""
+for f in implement shim-yolo; do
+    grep -q 'edit_file' "$ROOT/config/policies/$f.md" || { ST7_OK=0; ST7_DETAIL="$ST7_DETAIL $f:no_edit_file"; }
+    grep -q 'create_file' "$ROOT/config/policies/$f.md" || { ST7_OK=0; ST7_DETAIL="$ST7_DETAIL $f:no_create_file"; }
+done
+for f in code review-analysis search shim-default shim-sandbox; do
+    grep -E '^FORBIDDEN:' -A 6 "$ROOT/config/policies/$f.md" | grep -q 'edit_file' || { ST7_OK=0; ST7_DETAIL="$ST7_DETAIL $f:edit_file_not_forbidden"; }
+    grep -E '^FORBIDDEN:' -A 6 "$ROOT/config/policies/$f.md" | grep -q 'create_file' || { ST7_OK=0; ST7_DETAIL="$ST7_DETAIL $f:create_file_not_forbidden"; }
+done
+for f in code review-analysis implement search shim-default shim-sandbox shim-yolo; do
+    for t in swarm run_workflow start_subagent; do
+        grep -q "$t" "$ROOT/config/policies/$f.md" || { ST7_OK=0; ST7_DETAIL="$ST7_DETAIL $f:missing_$t"; }
+    done
+done
+for f in code review-analysis implement; do
+    grep -q 'ctx_shell' "$ROOT/config/policies/$f.md" || { ST7_OK=0; ST7_DETAIL="$ST7_DETAIL $f:missing_ctx_shell_ban"; }
+    grep -q 'ctx_call' "$ROOT/config/policies/$f.md" || { ST7_OK=0; ST7_DETAIL="$ST7_DETAIL $f:missing_ctx_call_ban"; }
+    grep -q 'call_mcp_tool' "$ROOT/config/policies/$f.md" || { ST7_OK=0; ST7_DETAIL="$ST7_DETAIL $f:missing_call_mcp_tool_ban"; }
+done
+for f in agents/agy-delegate-code.md agents/agy-delegate-search.md; do
+    grep -q '^model: haiku$' "$ROOT/$f" || { ST7_OK=0; ST7_DETAIL="$ST7_DETAIL $f:not_haiku"; }
+    grep -qE '^tools: \[Bash\]$' "$ROOT/$f" || { ST7_OK=0; ST7_DETAIL="$ST7_DETAIL $f:tools_not_bash_only"; }
+done
+if [[ "$ST7_OK" -eq 1 ]]; then
+    ok "ST7 agy 1.5.x policies guard edit_file/create_file/swarm/run_workflow/MCP and agents pin Haiku Bash-only"
+else
+    bad "ST7 agy 1.5.x policies guard edit_file/create_file/swarm/run_workflow/MCP and agents pin Haiku Bash-only" "$ST7_DETAIL"
+fi
+
 echo "== MCP tool-preference stanza gating (vfn T5) =="
 
 _T7_HINT="$HOME/.config/agy-delegate/config.json"; _T7_CACHE="$HOME/.cache/agy-bridge-mcp"
@@ -1222,6 +1481,33 @@ if [[ "$OUT" != *"TOOL PREFERENCE"* ]]; then
     ok "M3 no stanza for search delegation (excluded)"
 else
     bad "M3 no stanza for search delegation (excluded)" "rc=$RC out=${OUT:0:300}"
+fi
+
+# M4: modern ~/.gemini/config/mcp_config.json path + disabled:true guard
+M4_OK=1
+M4_DETAIL=""
+rm -f "$_T7_HINT" "$_T7_CACHE"
+mkdir -p "$HOME/.gemini/config"
+printf '%s\n' '{"mcpServers":{"lean-ctx":{"command":"lean-ctx"}}}' > "$HOME/.gemini/config/mcp_config.json"
+FAKE_AGY_ECHO_PROMPT=1 _run OUT RC bash "$BRIDGE" --type code -- "x"
+[[ "$OUT" == *"TOOL PREFERENCE"* ]] || { M4_OK=0; M4_DETAIL="${M4_DETAIL}enabled-missing-stanza; "; }
+
+rm -f "$_T7_CACHE"
+mkdir -p "$HOME/.gemini/antigravity-cli"
+printf '%s\n' '{"mcpServers":{"lean-ctx":{"command":"lean-ctx","disabled":true}}}' > "$HOME/.gemini/config/mcp_config.json"
+printf '%s\n' '{"mcpServers":{"lean-ctx":{"command":"lean-ctx"}}}' > "$HOME/.gemini/antigravity-cli/mcp_config.json"
+FAKE_AGY_ECHO_PROMPT=1 _run OUT RC bash "$BRIDGE" --type code -- "x"
+[[ "$OUT" != *"TOOL PREFERENCE"* ]] || { M4_OK=0; M4_DETAIL="${M4_DETAIL}disabled-emitted-stanza; "; }
+
+rm -f "$_T7_CACHE"
+printf '%s\n' '{"mcpServers":["bad"]}' > "$HOME/.gemini/config/mcp_config.json"
+FAKE_AGY_ECHO_PROMPT=1 _run OUT RC bash "$BRIDGE" --type code -- "x"
+[[ "$RC" -eq 0 ]] || { M4_OK=0; M4_DETAIL="${M4_DETAIL}nondict-crashed:rc=$RC; "; }
+rm -rf "$HOME/.gemini/config" "$HOME/.gemini/antigravity-cli" "$_T7_CACHE"
+if [[ "$M4_OK" -eq 1 ]]; then
+    ok "M4 ~/.gemini/config/mcp_config.json autodetects enabled lean-ctx and skips disabled:true"
+else
+    bad "M4 ~/.gemini/config/mcp_config.json autodetects enabled lean-ctx and skips disabled:true" "$M4_DETAIL"
 fi
 
 echo "== gemini_shim.sh: no stanza + --sandbox floor (vfn T4/T5) =="
@@ -1341,13 +1627,19 @@ rm -f "$_SHIM_CACHE"
 # SH8: an explicit id that is live RIGHT NOW is honored verbatim. A pinned
 # request must never be silently upgraded: gemini-3.5-flash-low is both a live
 # id and a map key, so a map-first implementation would rewrite it to 3.6.
-SH8_ID="$(_shim_model -m gemini-3.5-flash-low -p x)"
+_SH8_DIR="$(mktemp -d "$SANDBOX/sh8.XXXXXX")"
+printf '%s\n' "# synthetic SH8" \
+    "gemini-3.5-flash-low	Gemini 3.5 Flash (Low)" \
+    "gemini-3.6-flash-low	Gemini 3.6 Flash (Low)" > "$_SH8_DIR/agy-models.tsv"
+rm -f "$_SHIM_CACHE"
+SH8_ID="$(AGY_FIXTURES_DIR="$_SH8_DIR" _shim_model -m gemini-3.5-flash-low -p x)"
 if [[ "$SH8_ID" == "gemini-3.5-flash-low" ]]; then
     ok "SH8 explicit live id passes through unchanged (no silent version upgrade)"
 else
     bad "SH8 explicit live id passes through unchanged (no silent version upgrade)" "model=$SH8_ID"
 fi
 rm -f "$_SHIM_CACHE"
+rm -rf "$_SH8_DIR"
 
 # SH9: an unrecognised name still REACHES agy unchanged. This shim shadows the
 # system `gemini` on PATH for Octopus/Metaswarm; rejecting a name it does not
@@ -1651,15 +1943,16 @@ rm -f "$_SHIM_CACHE"
 # 2. Regression guard: a genuinely value-taking flag, in LONG form, is
 #    unaffected -- it matches its own explicit arm long before the catch-all
 #    is ever reached. `pro` resolves via config/model-map.json + the default
-#    fixture, deterministically, to gemini-3.1-pro-high.
+#    fixture via _cc_expect_model pro-high.
 SH16_DUMP="$SANDBOX/sh16_argv.log"
 : > "$SH16_DUMP"
+SH16_EXPECT_PRO="$(_cc_expect_model pro-high)"
 FAKE_AGY_DUMP_ARGV="$SH16_DUMP" FAKE_AGY_STDOUT="ok" \
     bash "$SHIM" --model pro -p x >/dev/null 2>"$SANDBOX/sh16_model.err"
 SH16_MODEL_RC=$?
 SH16_MODEL_ARG="$(awk '/^--model$/{getline; print; exit}' "$SH16_DUMP")"
 [[ "$SH16_MODEL_RC" -eq 0 ]] || { SH16_OK=0; SH16_DETAIL="${SH16_DETAIL}rc=$SH16_MODEL_RC (want 0) for --model pro; "; }
-[[ "$SH16_MODEL_ARG" == "gemini-3.1-pro-high" ]] || { SH16_OK=0; SH16_DETAIL="${SH16_DETAIL}--model long form not resolved, got=$SH16_MODEL_ARG; "; }
+[[ "$SH16_MODEL_ARG" == "$SH16_EXPECT_PRO" ]] || { SH16_OK=0; SH16_DETAIL="${SH16_DETAIL}--model long form not resolved (want $SH16_EXPECT_PRO), got=$SH16_MODEL_ARG; "; }
 rm -f "$_SHIM_CACHE" "$SH16_DUMP" "$SANDBOX/sh16_model.err"
 
 # 3. The inline `--flag=value` form for an unknown flag is ONE argv token --
@@ -3241,8 +3534,8 @@ echo "== the docs are held to the captured evidence (CC05) =="
 # other -- extracting a string from a file and then searching that same file
 # for it is a tautology that passes whatever the string becomes. This case is
 # the seam between the captured evidence and the document quoting it.
-_CC_AGY_VERSION='1.1.13'
-_CC_CAPTURE_DATE='2026-08-20'
+_CC_AGY_VERSION='1.5.19'
+_CC_CAPTURE_DATE='2026-11-29'
 # The pre-phase troubleshooting advice task 1 removed, pinned as an absence.
 _CC_DEAD_EXACT_STRING='exact string required'
 # The one fixture README's dated fact is pinned against -- not every fixture

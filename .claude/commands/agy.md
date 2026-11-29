@@ -1,36 +1,38 @@
 ---
 command: agy
-description: Delegate any task to agy (Google Antigravity CLI) — auto-selects model by task type
-version: 1.0.2
+description: Delegate any task inline to agy (Google Antigravity CLI) via Bash with pointer-first --add-dir and auto model routing
+version: 1.7.0
 category: ai-delegation
-tags: [agy, antigravity, gemini, gpt, delegate, multi-model]
+tags: [agy, antigravity, gemini, delegate, multi-model]
 ---
 
-Delegate the following task to agy via `agy-bridge` (installed to `~/.local/bin/` by plugin).
+Delegate the following task directly via `Bash` using `agy-bridge` (do not spawn wrapper subagents and do not pre-Read target files into Claude context; avoid foreground `ctx_shell` for runs over 100s).
 
 Task: $ARGUMENTS
 
 ## Steps
 
-1. Classify task type from the request:
-   - `search` — web lookup, current info, citations needed
-   - `code` — code analysis, debugging, implementation
-   - `analysis` — large file analysis (>300 lines)
-   - `review` — adversarial critique of code, plan, or argument
-
-2. For `code`, `analysis`, `review`: read relevant files with the `Read` tool first. agy only sees what you pipe to it.
-
-3. Run the bridge via `Bash` tool:
+1. Classify `--type`:
+   - `search`: grounded web lookup needing real source URLs (for general web search, use `WebSearch`)
+   - `code`: code analysis, debugging, or technical answers
+   - `analysis`: large multi-file / >300-line codebase analysis
+   - `review`: adversarial critique of code, diffs, or plans
+   - `implement`: write file changes inside granted `--add-dir` paths
+2. Pick efficiency flags:
+   - Pass `--add-dir <narrow-dir>` so `agy` reads repository files directly inside `--sandbox`.
+   - Pass `--digest` for concise `file:line` findings unless full text is needed.
+   - Optionally pass `--effort low|medium|high|xhigh|max` or `--json-schema JSON|PATH`.
+3. Run via `Bash`:
 
 ```bash
-# search — no file context needed
+# search — web grounded
 agy-bridge --type search -- "$ARGUMENTS"
 
-# code or analysis — Read the target file, then pipe its content
-{ echo "$ARGUMENTS"; echo "---"; cat "$FILE_PATH"; } | agy-bridge --type code
+# code / analysis — pointer-first via --add-dir (no pre-Read bloat)
+agy-bridge --type code --digest --add-dir "$TARGET_DIR" -- "$ARGUMENTS"
 
-# review — pipe inline content or a Read-loaded file
-{ echo "Critique this:"; echo "---"; cat "$FILE_PATH"; } | agy-bridge --type review
+# review — pipe diff directly in Bash or point --add-dir
+{ git diff main...HEAD; echo; echo "Critique this: $ARGUMENTS"; } | agy-bridge --type review --digest
 ```
 
-4. Return result. For search: preserve source URLs verbatim. For code suggestions: apply with `Edit` tool and report what changed.
+4. Return results concisely. Preserve source URLs on `search`. On `code`/`review`, apply accepted fixes yourself or report findings without softening disagreements.

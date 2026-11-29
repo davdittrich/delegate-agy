@@ -1,8 +1,8 @@
 TOOL RESTRICTIONS (gemini-shim orchestrator):
 PERMITTED: read_file, view_file, grep_search, search_web, read_url,
-  write_file, write_to_file, replace_file_content, multi_replace_file_content
+  write_file, write_to_file, edit_file, create_file, replace_file_content, multi_replace_file_content
 FORBIDDEN: run_shell_command, run_command,
-  invoke_subagent, spawn_agent, define_subagent, manage_subagents, schedule
+  invoke_subagent, start_subagent, spawn_agent, define_subagent, manage_subagents, swarm, run_workflow, schedule
 
 NOTE: yolo runs agy under --dangerously-skip-permissions — these restrictions are best-effort prompt-advisory, NOT API-enforced.
 

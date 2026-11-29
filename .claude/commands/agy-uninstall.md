@@ -1,7 +1,7 @@
 ---
 command: agy-uninstall
 description: Print the plugin's install path and the command to remove agy-delegate's launcher wrappers (agy-bridge + gemini shim)
-version: 1.6.3
+version: 1.7.0
 category: ai-delegation
 tags: [agy, uninstall, cleanup]
 ---
@@ -19,7 +19,7 @@ run as root.
 
 If you previously registered `tokensave` as an agy MCP server via the
 now-retired opt-in, remove that entry by hand from
-`~/.gemini/antigravity-cli/mcp_config.json` — this uninstaller no longer
+`~/.gemini/config/mcp_config.json` (or legacy `~/.gemini/antigravity-cli/mcp_config.json`) — this uninstaller no longer
 manages it.
 
 ## Uninstall (copy-paste this)
@@ -34,7 +34,7 @@ echo "$AGY_PATH"
 ```
 
 That prints something like
-`/home/you/.claude/plugins/cache/agy-delegate/agy-delegate/1.6.3`. Check it
+`/home/you/.claude/plugins/cache/agy-delegate/agy-delegate/1.7.0`. Check it
 looks right, then run:
 
 ```bash

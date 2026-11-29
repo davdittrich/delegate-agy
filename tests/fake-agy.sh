@@ -188,10 +188,11 @@ case "${1:-}" in
             [[ -n "${FAKE_AGY_STDERR:-}" ]] && printf '%s' "$FAKE_AGY_STDERR" >&2
             exit 0
         fi
-        # Real agy emits "id<TAB>display name" per line (header goes to
+        # Real agy emits "id<TAB>display name" per line (header/spinner goes to
         # stderr). Rows come from a captured fixture, resolved and read by
         # _fake_fixture -- this stub carries no independent copy of a model
         # list.
+        [[ -n "${FAKE_AGY_MODELS_STDERR:-}" ]] && printf '%s' "$FAKE_AGY_MODELS_STDERR" >&2
         _fake_fixture agy-models.tsv && exit 0
         exit 1 ;;
     --version)
@@ -263,9 +264,12 @@ fi
 
 # Otherwise this is a real --print run. Parse the real agy flag set:
 #   --print <value> --sandbox --model <value> --add-dir <dir> (repeatable)
+#   --effort <level> --output-format <fmt> --json-schema <schema>
 #   --dangerously-skip-permissions --include-directories <dir> (repeatable, alias of --add-dir)
 have_print=0
 add_dir=""
+output_format="text"
+json_schema=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --print)
@@ -274,7 +278,13 @@ while [[ $# -gt 0 ]]; do
         --add-dir|--include-directories)
             add_dir="${2:-}"
             shift; [[ $# -gt 0 ]] && shift || true ;;
-        --model)
+        --model|--effort)
+            shift; [[ $# -gt 0 ]] && shift || true ;;
+        --output-format)
+            output_format="${2:-text}"
+            shift; [[ $# -gt 0 ]] && shift || true ;;
+        --json-schema)
+            json_schema="${2:-}"
             shift; [[ $# -gt 0 ]] && shift || true ;;
         --sandbox)
             shift 1 ;;
@@ -284,6 +294,11 @@ while [[ $# -gt 0 ]]; do
             shift 1 ;;
     esac
 done
+
+if [[ -n "$json_schema" && "$output_format" != "json" && "$output_format" != "stream-json" ]]; then
+    echo "Error: --json-schema can only be used when --output-format is 'json' or 'stream-json'" >&2
+    exit 1
+fi
 
 fail_empty_prompt() {
     echo 'Error: Error: empty prompt. Usage: agy --print "your prompt here"' >&2

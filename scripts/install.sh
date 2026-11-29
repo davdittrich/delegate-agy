@@ -260,7 +260,9 @@ fi
 
 # ── detect lean-ctx MCP availability + write hint (read-only; never mutates
 # the agy MCP config) ─────────────────────────────────────────────────────────
-AGY_MCP_CFG="$HOME/.gemini/antigravity-cli/mcp_config.json"
+AGY_MCP_CFG_PRIMARY="$HOME/.gemini/config/mcp_config.json"
+AGY_MCP_CFG_CLI="$HOME/.gemini/antigravity-cli/mcp_config.json"
+AGY_MCP_CFG_LEGACY="$HOME/.gemini/antigravity/mcp_config.json"
 HINT_DIR="$HOME/.config/agy-delegate"
 HINT="$HINT_DIR/config.json"
 
@@ -269,21 +271,27 @@ _agy_detect() {
         echo "0"
         return 0
     fi
-    python3 - "$AGY_MCP_CFG" <<'PY'
+    python3 - "$AGY_MCP_CFG_PRIMARY" "$AGY_MCP_CFG_CLI" "$AGY_MCP_CFG_LEGACY" <<'PY'
 import sys, json, os
-p = sys.argv[1]; lc = False
-if os.path.exists(p):
-    try:
-        s = json.load(open(p)).get('mcpServers', {})
-        lc = 'lean-ctx' in s
-    except Exception:
-        pass
+lc = False
+for p in sys.argv[1:]:
+    if os.path.exists(p):
+        try:
+            d = json.load(open(p))
+            s = d.get('mcpServers') if isinstance(d, dict) else None
+            if isinstance(s, dict) and 'lean-ctx' in s:
+                entry = s['lean-ctx']
+                lc = isinstance(entry, dict) and entry.get('disabled') is not True
+                break
+        except Exception:
+            pass
 print(f"{int(lc)}")
 PY
 }
 read -r AGY_HAS_LEANCTX < <(_agy_detect)
 
 mkdir -p "$HINT_DIR"
+rm -f "$HOME/.cache/agy-bridge-mcp" 2>/dev/null || true
 if command -v python3 >/dev/null 2>&1; then
     python3 - "$HINT" "$AGY_HAS_LEANCTX" <<'PY'
 import sys, json
@@ -313,7 +321,7 @@ fi
 # not `timeout` (which is exactly what may be missing on the hosts this
 # protects) -- the shim's own bound already carries the SIGKILL escalation and
 # the pure-bash fallback, and reusing it costs one assignment.
-if printf 'Say only: shim ok\n' | GEMINI_SHIM_TIMEOUT=20 "$BIN_DIR/gemini" -m gemini-2.5-flash -o text --approval-mode yolo >/dev/null 2>&1; then
+if printf 'Say only: shim ok\n' | GEMINI_SHIM_TIMEOUT=20 "$BIN_DIR/gemini" -m flash-low -o text --approval-mode yolo >/dev/null 2>&1; then
     echo "gemini shim smoke: ok"
 else
     echo "gemini shim smoke: could not run (agy may not be installed/authed yet)."

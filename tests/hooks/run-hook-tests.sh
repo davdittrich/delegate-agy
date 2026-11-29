@@ -363,7 +363,7 @@ if python3 - "${_wu3_exact_stdout_file}" <<'PYEOF'
 import json
 import sys
 
-expected = """For general web search, prefer your `WebSearch` tool. For grounded/source-cited search, extended-context reading, or a second opinion you can delegate to agy via the `agy-bridge` command — invoke it through `ctx_shell` (fall back to `Bash` only if `ctx_shell` is unavailable); run `agy-bridge --help`. The judgment stays with you: skip it for small or judgment-heavy tasks, and always verify agy's output."""
+expected = """For general web search, prefer your `WebSearch` tool. For grounded/source-cited search, extended-context reading, or a second opinion you can delegate to agy via `agy-bridge` — invoke it via `Bash` with `--add-dir <dir>` and `--digest` (avoid foreground `ctx_shell` for runs >100s due to ~110s auto-detach); run `agy-bridge --help`. The judgment stays with you: skip it for small or judgment-heavy tasks, and always verify agy's output."""
 
 with open(sys.argv[1]) as f:
     data = f.read()

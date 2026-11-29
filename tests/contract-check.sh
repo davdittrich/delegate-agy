@@ -681,19 +681,27 @@ _cc_probe_non_gemini_rows() {
         return 0
     fi
 
-    local gemini_count nongemini flash_sel pro_sel
+    local gemini_count nongemini flash_sel pro_sel pat
     gemini_count=$(printf '%s\n' "$ids" | grep -c '^gemini-')
     nongemini=$(printf '%s\n' "$ids" | grep -vc '^gemini-')
-    flash_sel="$(printf '%s\n' "$ids" | grep -E '^gemini-[0-9.]+-flash-high$' | sort -V | tail -1)"
-    pro_sel="$(printf '%s\n' "$ids" | grep -E '^gemini-[0-9.]+-pro-high$' | sort -V | tail -1)"
+    flash_sel=""
+    for pat in '^gemini-[0-9.]+-hydrogen-high$' '^gemini-[0-9.]+-flash-high$'; do
+        flash_sel="$(printf '%s\n' "$ids" | grep -E "$pat" | sort -V | tail -1)"
+        [[ -n "$flash_sel" ]] && break
+    done
+    pro_sel=""
+    for pat in '^gemini-[0-9.]+-neon-high$' '^gemini-[0-9.]+-carbon-high$' '^gemini-[0-9.]+-pro-high$' '^gemini-[0-9.]+-hydrogen-high$'; do
+        pro_sel="$(printf '%s\n' "$ids" | grep -E "$pat" | sort -V | tail -1)"
+        [[ -n "$pro_sel" ]] && break
+    done
 
     if [[ "$gemini_count" -eq 0 ]]; then
         _cc_row "$name" contradicted "$nongemini non-gemini rows present; normalized list contains no 'gemini-' id at all (the degraded-list shape the bridge exits 2 on)"
         return 0
     fi
 
-    if [[ ( -n "$flash_sel" && "$flash_sel" != gemini-* ) || ( -n "$pro_sel" && "$pro_sel" != gemini-* ) ]]; then
-        _cc_row "$name" contradicted "$nongemini non-gemini rows present; a shipped anchored matcher selected a non-gemini id (flash=\"$flash_sel\" pro=\"$pro_sel\")"
+    if [[ -z "$flash_sel" || -z "$pro_sel" || "$flash_sel" != gemini-* || "$pro_sel" != gemini-* ]]; then
+        _cc_row "$name" contradicted "$nongemini non-gemini rows present; a shipped anchored matcher failed or selected a non-gemini id (flash=\"$flash_sel\" pro=\"$pro_sel\")"
         return 0
     fi
 
@@ -1010,11 +1018,9 @@ _cc_probe_gemini_md_binds() {
 
 # _cc_probe_sigterm_and_model_arg -- D-09's assumption 6 (sigterm-ignored)
 # plus assumption 2 (model-arg-accepts), from ONE billed call. The two ride
-# together because model-arg-accepts's display-name half needs a call that
-# reaches agy's OWN model validation with a display name -- the bridge
-# validates --model against the id column (scripts/agy_bridge.sh:528-531)
-# and would reject a display name before agy ever saw it, so this probe
-# calls agy directly, which is exactly what D-12's SIGTERM probe needs too.
+# together because model-arg-accepts's display-name half directly exercises
+# agy's own `--model "<Display Name>"` acceptance (independently of the
+# bridge's display-name normalization), alongside D-12's SIGTERM probe.
 #
 # model-arg-accepts aggregates TWO observations (the F6 fix): _CC_ID_ACCEPTED
 # / _CC_ID_MODEL, set for free by the gemini-md-binds probe's already-billed
