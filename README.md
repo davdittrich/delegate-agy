@@ -1,3 +1,14 @@
+> [!IMPORTANT]
+> **Use [agy-subagent](https://github.com/davdittrich/agy-subagent) instead.**
+> It is the preferred successor to this plugin. It runs agy as a warm,
+> multi-turn subagent behind one MCP tool (`agy_run`), with slash commands for
+> delegation, search, and review, and no shell wrapper.
+>
+> ```bash
+> claude plugin marketplace add davdittrich/agy-subagent
+> claude plugin install agy-subagent@agy-subagent
+> ```
+
 A Claude Code plugin that routes tasks to [agy](https://github.com/google/agy) (Google Antigravity CLI), giving your Claude sessions access to Gemini and grounded web search with source citations. For general web search prefer your `WebSearch` tool; reach for agy when you need cited sources or a second model.
 
 ## Why
